@@ -690,6 +690,56 @@
   display: none;
 }
 
+/* Per-row chunk map column: the node map scaled down to 3px ticks.
+   Same state colours as .node-chip above. */
+.chunk-ticks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  vertical-align: middle;
+}
+
+.chunk-tick {
+  position: relative;
+  width: 3px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--track);
+}
+
+.chunk-tick-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  background: var(--accent);
+}
+
+.chunk-tick[data-node-state="done"] .chunk-tick-fill {
+  background: var(--ok);
+}
+
+.chunk-tick[data-node-state="paused"] .chunk-tick-fill {
+  background: var(--text-2);
+}
+
+.chunk-tick[data-node-state="retrying"] .chunk-tick-fill {
+  background: var(--warn);
+}
+
+.chunk-tick[data-node-state="failed"] .chunk-tick-fill {
+  background: var(--danger);
+}
+
+.chunk-tick[data-node-state="waiting"] .chunk-tick-fill {
+  display: none;
+}
+
+:root[data-density="compact"] .chunk-tick {
+  height: 12px;
+}
+
 .node-empty {
   margin: 0;
   color: var(--text-3);

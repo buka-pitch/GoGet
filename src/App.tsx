@@ -258,6 +258,7 @@ export default function App() {
         optional: columnsHidden
           ? { host: false, added: false, completed: false }
           : optionalColumns,
+        chunks: !columnsHidden,
       }),
     [columnsHidden, optionalColumns],
   );

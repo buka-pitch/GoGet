@@ -10,6 +10,7 @@ import {
   splitFileName,
 } from "../lib/format";
 import type { DownloadRecord } from "../types";
+import ChunkMapCell from "./ChunkMapCell";
 import { DotsIcon, FileIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons";
 
 interface DownloadRowProps {
@@ -233,6 +234,9 @@ export default function DownloadRow({
                 </div>
               </td>
             );
+
+          case "chunks":
+            return <ChunkMapCell key={column.key} record={record} />;
 
           case "speed":
             return (

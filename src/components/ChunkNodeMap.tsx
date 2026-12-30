@@ -39,8 +39,11 @@ function stateFor(recordStatus: DownloadRecord["status"], done: boolean): NodeSt
   return "waiting";
 }
 
-/** Build a bounded list of per-chunk byte-space nodes (never more than 48). */
-export function buildChunkNodes(record: DownloadRecord): ChunkNode[] {
+/** Build a bounded list of per-chunk byte-space nodes (never more than maxNodes). */
+export function buildChunkNodes(
+  record: DownloadRecord,
+  maxNodes: number = MAX_NODES,
+): ChunkNode[] {
   if (record.chunks.length === 0) return [];
 
   // Work-stealing appends split chunks to the end of the array; sort by byte
@@ -49,7 +52,7 @@ export function buildChunkNodes(record: DownloadRecord): ChunkNode[] {
     (a, b) => a.start - b.start || a.id - b.id || a.end - b.end,
   );
 
-  if (chunks.length <= MAX_NODES) {
+  if (chunks.length <= maxNodes) {
     return chunks.map((chunk) => {
       const span = chunk.end - chunk.start;
       const done = record.status === "completed" || chunk.current >= chunk.end;
@@ -65,7 +68,7 @@ export function buildChunkNodes(record: DownloadRecord): ChunkNode[] {
     });
   }
 
-  const nodeCount = Math.min(MAX_NODES, chunks.length);
+  const nodeCount = Math.min(maxNodes, chunks.length);
   const base = Math.floor(chunks.length / nodeCount);
   const extra = chunks.length % nodeCount;
   const nodes: ChunkNode[] = [];
