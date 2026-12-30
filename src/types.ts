@@ -16,6 +16,11 @@ export interface Chunk {
 
 export interface DownloadRecord {
   id: string;
+  kind?: "http" | "torrent";
+  infoHash?: string | null;
+  seeders?: number | null;
+  leechers?: number | null;
+  availability?: number | null;
   url: string;
   savePath: string;
   fileName: string;
@@ -48,6 +53,10 @@ export interface ProgressPayload {
   elapsedSeconds: number;
   chunks: Chunk[];
   error: string | null;
+  kind?: "http" | "torrent";
+  seeders?: number | null;
+  leechers?: number | null;
+  availability?: number | null;
 }
 
 export interface ProbeInfo {
@@ -58,6 +67,12 @@ export interface ProbeInfo {
   totalBytes: number;
   supportsRanges: boolean;
   contentType: string | null;
+}
+
+export interface AddTorrentInput {
+  source: string;
+  torrentBytes?: number[];
+  savePath: string;
 }
 
 export interface EngineStats {

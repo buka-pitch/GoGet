@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use tauri::State;
 use tokio::task::JoinSet;
 
+#[cfg(feature = "torrent")]
+use crate::state::DownloadKind;
+
 const TICK_MS: u64 = 400;
 const LOCK_INTERVAL_TICKS: u64 = 5;
 const SPEED_WINDOW_MS: u64 = 1_200;
@@ -25,6 +28,85 @@ pub async fn get_downloads(engine: State<'_, Engine>) -> Result<Vec<DownloadReco
 pub async fn probe_url(engine: State<'_, Engine>, url: String) -> Result<ProbeInfo, String> {
     let (probe, _) = downloader::probe(&engine.client, &url).await?;
     Ok(probe)
+}
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn add_torrent(engine: State<'_, Engine>, source: String, torrent_bytes: Option<Vec<u8>>, save_path: String) -> Result<DownloadRecord, String> {
+    if save_path.trim().is_empty() { return Err("Choose a destination folder.".into()); }
+    let source = source.trim().to_string();
+    let parsed_hash = if source.starts_with("magnet:") {
+        let magnet = url::Url::parse(&source).map_err(|_| "The magnet URI is malformed.".to_string())?;
+        let xt = magnet.query_pairs().find(|(key, _)| key == "xt").map(|(_, value)| value.to_string()).ok_or_else(|| "The magnet URI has no BitTorrent info hash.".to_string())?;
+        let hash = xt.strip_prefix("urn:btih:").ok_or_else(|| "The magnet URI has an unsupported info hash.".to_string())?;
+        if !(hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) || hash.len() == 32 && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())) {
+            return Err("The magnet URI has an invalid BitTorrent info hash.".into());
+        }
+        Some(hash.to_ascii_lowercase())
+    } else { None };
+    if let Some(hash) = parsed_hash.as_deref() {
+        if let Some(id) = engine.storage.find_info_hash(hash)? { return engine.get(&id).await.ok_or_else(|| "Torrent record disappeared".into()); }
+    }
+    let source = if source.starts_with("magnet:") { crate::torrent::TorrentSource::Magnet(source.clone()) } else { crate::torrent::TorrentSource::Bytes(torrent_bytes.ok_or_else(|| "Provide a magnet URI or .torrent file bytes.".to_string())?) };
+    let destination = PathBuf::from(save_path.trim());
+    tokio::fs::create_dir_all(&destination).await.map_err(|e| format!("Cannot create torrent destination: {e}"))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let mut record = DownloadRecord { id: id.clone(), kind: DownloadKind::Torrent, info_hash: parsed_hash.clone(), seeders: None, leechers: None, availability: None,
+        url: source_label(&source), save_path: destination.to_string_lossy().to_string(), file_name: "Resolving metadata...".into(), host: "torrent".into(), total_bytes: 0, downloaded_bytes: 0,
+        status: DownloadStatus::Probing, threads: 1, supports_ranges: false, speed_bytes_per_sec: 0, eta_seconds: None, chunks: Vec::new(), content_type: None, created_at: now, completed_at: None, elapsed_seconds: 0, attempts: 0, error: None };
+    engine.upsert(record.clone()).await;
+    engine.emit(&record);
+    let input_is_file = matches!(&source, crate::torrent::TorrentSource::Bytes(_));
+    let result = tokio::time::timeout(Duration::from_secs(90), engine.torrent.add(source, &destination)).await;
+    match result {
+        Err(_) => { record.status = DownloadStatus::Failed; record.error = Some("Torrent metadata resolution timed out after 90 seconds.".into()); }
+        Ok(Err(error)) if input_is_file => { engine.forget(&id).await; return Err(error); }
+        Ok(Err(error)) => { record.status = DownloadStatus::Failed; record.error = Some(error); }
+        Ok(Ok((handle, _))) => {
+            let stats = handle.stats();
+            let hash = handle.info_hash().as_string();
+            let name = handle.name().unwrap_or_else(|| "torrent".into());
+            if let Some(existing_id) = engine.storage.find_info_hash(&hash)? {
+                if existing_id != id {
+                    engine.forget(&id).await;
+                    return engine.get(&existing_id).await.ok_or_else(|| "Existing torrent record disappeared".into());
+                }
+            }
+            let total = stats.total_bytes;
+            let piece_len = 512 * 1024;
+            record.info_hash = Some(hash.clone()); record.file_name = name.clone(); record.total_bytes = total;
+            record.downloaded_bytes = stats.progress_bytes; record.chunks = crate::torrent::progress_chunks(total, piece_len, stats.progress_bytes);
+            record.status = if stats.finished { DownloadStatus::Completed } else { DownloadStatus::Downloading };
+            engine.storage.save_torrent_meta(&hash, &name, total)?;
+        }
+    }
+    engine.upsert(record.clone()).await;
+    engine.emit(&record);
+    if record.status == DownloadStatus::Downloading { spawn_torrent_progress(engine.inner().clone(), record.clone()); }
+    Ok(record)
+}
+
+#[cfg(feature = "torrent")]
+fn source_label(source: &crate::torrent::TorrentSource) -> String { match source { crate::torrent::TorrentSource::Magnet(uri) => uri.clone(), crate::torrent::TorrentSource::Bytes(_) => "torrent-file".into() } }
+
+#[cfg(feature = "torrent")]
+fn spawn_torrent_progress(engine: Engine, record: DownloadRecord) {
+    tauri::async_runtime::spawn(async move {
+        let Some(hash) = record.info_hash.clone() else { return; };
+        let mut last = 0u64; let mut last_at = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let Some(handle) = engine.torrent.handle(&hash) else { break; };
+            let stats = handle.stats(); let now = Instant::now();
+            let speed = stats.progress_bytes.saturating_sub(last) / now.duration_since(last_at).as_secs().max(1);
+            last = stats.progress_bytes; last_at = now;
+            let chunks = crate::torrent::progress_chunks(stats.total_bytes, 512 * 1024, stats.progress_bytes);
+            let status = if stats.finished { DownloadStatus::Completed } else { match stats.state.to_string().as_str() { "paused" => DownloadStatus::Paused, "error" => DownloadStatus::Failed, _ => DownloadStatus::Downloading } };
+            let updated = engine.mutate_persist(&record.id, |r| { r.total_bytes=stats.total_bytes; r.downloaded_bytes=stats.progress_bytes; r.chunks=chunks; r.speed_bytes_per_sec=speed; r.eta_seconds=if speed > 0 { Some(stats.total_bytes.saturating_sub(stats.progress_bytes)/speed) } else { None }; r.status=status.clone(); if status == DownloadStatus::Failed { r.error=stats.error.clone().or(Some("Torrent engine failed.".into())); } if status == DownloadStatus::Completed { r.completed_at=Some(now_ms()); } }).await;
+            if let Some(r) = updated { engine.emit(&r); if matches!(r.status, DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Paused) { break; } } else { break; }
+        }
+    });
 }
 
 #[tauri::command]
@@ -154,6 +236,16 @@ pub async fn resume_download(
         .await
         .ok_or_else(|| "Download not found.".to_string())?;
 
+    #[cfg(feature = "torrent")]
+    if record.kind == DownloadKind::Torrent {
+        let hash = record.info_hash.as_deref().ok_or_else(|| "Torrent info hash is missing.".to_string())?;
+        engine.torrent.resume(hash).await?;
+        let updated = engine.mutate_persist(&id, |r| { r.status = DownloadStatus::Downloading; r.error = None; r.speed_bytes_per_sec = 0; r.eta_seconds = None; }).await.ok_or_else(|| "Download not found.".to_string())?;
+        spawn_torrent_progress(engine.inner().clone(), updated.clone());
+        engine.emit(&updated);
+        return Ok(updated);
+    }
+
     let chunks = if record.chunks.is_empty() {
         plan_chunks(record.total_bytes, record.threads, record.supports_ranges)
     } else {
@@ -187,6 +279,12 @@ pub async fn pause_download(
     engine: State<'_, Engine>,
     id: String,
 ) -> Result<DownloadRecord, String> {
+    #[cfg(feature = "torrent")]
+    if let Some(record) = engine.get(&id).await.filter(|r| r.kind == DownloadKind::Torrent) {
+        if let Some(hash) = record.info_hash.as_deref() { engine.torrent.pause(hash).await?; }
+        let updated = engine.mutate_persist(&id, |r| { r.status = DownloadStatus::Paused; r.speed_bytes_per_sec = 0; r.eta_seconds = None; }).await.ok_or_else(|| "Download not found.".to_string())?;
+        engine.emit(&updated); return Ok(updated);
+    }
     if let Some(control) = engine.control(&id) {
         control.pause.store(true, Ordering::SeqCst);
         await_session_stop(&engine, &id, 40).await;
@@ -244,6 +342,11 @@ pub async fn remove_download(
     id: String,
     delete_file: Option<bool>,
 ) -> Result<(), String> {
+    #[cfg(feature = "torrent")]
+    if let Some(record) = engine.get(&id).await.filter(|r| r.kind == DownloadKind::Torrent) {
+        if let Some(hash) = record.info_hash.as_deref() { engine.torrent.remove(hash, delete_file.unwrap_or(false)).await?; }
+        engine.forget(&id).await; return Ok(());
+    }
     if let Some(control) = engine.control(&id) {
         control.cancel();
         control.pause.store(true, Ordering::SeqCst);
@@ -257,6 +360,11 @@ pub async fn remove_download(
     }
     engine.forget(&id).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_download_with_data(engine: State<'_, Engine>, id: String) -> Result<(), String> {
+    remove_download(engine, id, Some(true)).await
 }
 
 #[tauri::command]

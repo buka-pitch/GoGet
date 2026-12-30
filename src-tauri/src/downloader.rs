@@ -155,6 +155,11 @@ pub fn build_record(
 ) -> DownloadRecord {
     DownloadRecord {
         id: uuid::Uuid::new_v4().to_string(),
+        kind: crate::state::DownloadKind::Http,
+        info_hash: None,
+        seeders: None,
+        leechers: None,
+        availability: None,
         url: probe.url.clone(),
         save_path,
         file_name: probe.file_name.clone(),

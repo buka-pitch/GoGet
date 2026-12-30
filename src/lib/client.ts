@@ -7,6 +7,7 @@ export interface DownloadClient {
   list(): Promise<DownloadRecord[]>;
   probe(url: string): Promise<ProbeInfo>;
   start(url: string, savePath: string, threads: number): Promise<DownloadRecord>;
+  addTorrent(source: string, savePath: string, torrentBytes?: number[]): Promise<DownloadRecord>;
   pause(id: string): Promise<DownloadRecord>;
   resume(id: string): Promise<DownloadRecord>;
   cancel(id: string): Promise<DownloadRecord>;
@@ -34,6 +35,8 @@ async function tauriClient(): Promise<DownloadClient> {
     probe: (url) => invoke<ProbeInfo>("probe_url", { url }),
     start: (url, savePath, threads) =>
       invoke<DownloadRecord>("start_download", { url, savePath, threads }),
+    addTorrent: (source, savePath, torrentBytes) =>
+      invoke<DownloadRecord>("add_torrent", { source, savePath, torrentBytes }),
     pause: (id) => invoke<DownloadRecord>("pause_download", { id }),
     resume: (id) => invoke<DownloadRecord>("resume_download", { id }),
     cancel: (id) => invoke<DownloadRecord>("cancel_download", { id }),
