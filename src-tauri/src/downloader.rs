@@ -37,9 +37,23 @@ pub async fn probe(
     client: &reqwest::Client,
     raw_url: &str,
 ) -> Result<(ProbeInfo, Option<reqwest::header::HeaderMap>), String> {
+    probe_with_headers(client, raw_url, &reqwest::header::HeaderMap::new()).await
+}
+
+/// Same probe, with extra headers (used by the handoff bridge to forward the
+/// browser's cookies for authenticated URLs).
+pub async fn probe_with_headers(
+    client: &reqwest::Client,
+    raw_url: &str,
+    extra_headers: &reqwest::header::HeaderMap,
+) -> Result<(ProbeInfo, Option<reqwest::header::HeaderMap>), String> {
     let url = validate_url(raw_url)?;
 
-    let head = client.head(url.clone()).send().await;
+    let head = client
+        .head(url.clone())
+        .headers(extra_headers.clone())
+        .send()
+        .await;
     let mut fallback_headers = None;
 
     let (final_url, mut total, mut ranges, mut content_type, mut disposition) = match head {
@@ -58,6 +72,7 @@ pub async fn probe(
     if total.unwrap_or(0) == 0 || !ranges {
         let ranged = client
             .get(final_url.clone())
+            .headers(extra_headers.clone())
             .header(reqwest::header::RANGE, "bytes=0-0")
             .send()
             .await

@@ -1,3 +1,4 @@
+pub mod bridge;
 pub mod commands;
 pub mod downloader;
 pub mod state;
@@ -16,6 +17,10 @@ pub fn run() {
             let engine =
                 Engine::new(app.handle().clone()).map_err(Box::<dyn std::error::Error>::from)?;
             app.manage(engine);
+
+            // Local handoff bridge for the browser extension (additive; failure
+            // to bind only disables the extension integration).
+            bridge::spawn(app.handle().clone());
 
             let new_download =
                 MenuItem::with_id(app, "new", "Add download…", true, Some("CmdOrCtrl+N"))?;

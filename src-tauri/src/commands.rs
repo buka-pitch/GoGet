@@ -4,7 +4,7 @@ use crate::state::{
     Runtime, MAX_THREADS,
 };
 use crate::worker::{self, WorkerContext};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 const TICK_MS: u64 = 400;
 const LOCK_INTERVAL_TICKS: u64 = 5;
 const SPEED_WINDOW_MS: u64 = 1_200;
+const BRIDGE_DEFAULT_THREADS: usize = 16;
 
 #[tauri::command]
 pub async fn get_downloads(engine: State<'_, Engine>) -> Result<Vec<DownloadRecord>, String> {
@@ -33,6 +34,70 @@ pub fn default_download_dir() -> String {
         .unwrap_or_else(|| PathBuf::from("."))
         .to_string_lossy()
         .to_string()
+}
+
+/// Adds a download on behalf of the browser-extension handoff bridge.
+/// Lands in the user's default download folder, honouring the suggested
+/// filename; `cookie_header` (a raw Cookie header value, optional) is forwarded
+/// to the probe and to the download workers so authenticated URLs work.
+pub(crate) async fn add_from_bridge(
+    engine: Engine,
+    url: String,
+    suggested_filename: Option<String>,
+    cookie_header: Option<String>,
+) -> Result<DownloadRecord, String> {
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err("Missing URL.".into());
+    }
+
+    let mut extra_headers = reqwest::header::HeaderMap::new();
+    if let Some(cookies) = cookie_header.as_deref().filter(|value| !value.trim().is_empty()) {
+        if let Ok(value) = reqwest::header::HeaderValue::from_str(cookies) {
+            extra_headers.insert(reqwest::header::COOKIE, value);
+        }
+    }
+
+    let (mut probe, _) = downloader::probe_with_headers(&engine.client, &url, &extra_headers).await?;
+    if let Some(name) = suggested_filename
+        .as_deref()
+        .map(sanitize_handoff_name)
+        .filter(|name| !name.is_empty())
+    {
+        probe.file_name = name;
+    }
+
+    let save_dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let destination = resolve_destination(&save_dir.to_string_lossy(), &probe);
+    let threads = BRIDGE_DEFAULT_THREADS.clamp(1, MAX_THREADS);
+    let chunks = plan_chunks(probe.total_bytes, threads, probe.supports_ranges);
+    preallocate(&destination, probe.total_bytes).await?;
+
+    let save_path = destination.to_string_lossy().to_string();
+    let mut record = build_record(&probe, save_path, threads, chunks);
+    record.status = DownloadStatus::Downloading;
+    engine.upsert(record.clone()).await;
+    engine.persist_lock(&record).await;
+    engine.emit(&record);
+
+    spawn_session(engine.clone(), record.clone(), extra_headers);
+    Ok(record)
+}
+
+/// Strips any directory components from an extension-supplied filename.
+fn sanitize_handoff_name(name: &str) -> String {
+    let normalized = name.trim().replace('\\', "/");
+    let base = Path::new(&normalized)
+        .file_name()
+        .map(|part| part.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if base == "." || base == ".." {
+        String::new()
+    } else {
+        base
+    }
 }
 
 #[tauri::command]
@@ -64,7 +129,11 @@ pub async fn start_download(
     engine.persist_lock(&record).await;
     engine.emit(&record);
 
-    spawn_session(engine.inner().clone(), record.clone());
+    spawn_session(
+        engine.inner().clone(),
+        record.clone(),
+        reqwest::header::HeaderMap::new(),
+    );
     Ok(record)
 }
 
@@ -105,7 +174,11 @@ pub async fn resume_download(
 
     engine.persist_lock(&updated).await;
     engine.emit(&updated);
-    spawn_session(engine.inner().clone(), updated.clone());
+    spawn_session(
+        engine.inner().clone(),
+        updated.clone(),
+        reqwest::header::HeaderMap::new(),
+    );
     Ok(updated)
 }
 
@@ -259,7 +332,11 @@ fn resolve_destination(save_path: &str, probe: &ProbeInfo) -> PathBuf {
     }
 }
 
-fn spawn_session(engine: Engine, record: DownloadRecord) {
+pub(crate) fn spawn_session(
+    engine: Engine,
+    record: DownloadRecord,
+    extra_headers: reqwest::header::HeaderMap,
+) {
     tauri::async_runtime::spawn(async move {
         let id = record.id.clone();
         let total_bytes = record.total_bytes;
@@ -285,6 +362,7 @@ fn spawn_session(engine: Engine, record: DownloadRecord) {
                 path: PathBuf::from(&record.save_path),
                 control: control.clone(),
                 supports_ranges: record.supports_ranges,
+                extra_headers: extra_headers.clone(),
             };
             tasks.spawn(async move { worker::run(ctx).await });
         }

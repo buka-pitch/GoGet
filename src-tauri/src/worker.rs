@@ -17,6 +17,8 @@ pub struct WorkerContext {
     pub path: PathBuf,
     pub control: Arc<Control>,
     pub supports_ranges: bool,
+    /// Optional headers (e.g. forwarded cookies from the handoff bridge).
+    pub extra_headers: reqwest::header::HeaderMap,
 }
 
 /// One async worker in the pool.
@@ -110,6 +112,9 @@ async fn stream_chunk(
         if ctx.supports_ranges {
             let stop = end.saturating_sub(1);
             request = request.header(reqwest::header::RANGE, format!("bytes={start}-{stop}"));
+        }
+        for (name, value) in &ctx.extra_headers {
+            request = request.header(name, value);
         }
 
         match request.send().await {

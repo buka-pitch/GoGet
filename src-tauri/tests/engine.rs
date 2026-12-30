@@ -174,6 +174,7 @@ async fn drive_pool(
             path: path.to_path_buf(),
             control: control.clone(),
             supports_ranges,
+            extra_headers: reqwest::header::HeaderMap::new(),
         };
         tasks.push(tokio::spawn(async move { worker::run(ctx).await }));
     }

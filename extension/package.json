@@ -1,0 +1,10 @@
+{
+  "name": "goget-extension",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GoGet browser download interception extension",
+  "scripts": {
+    "build": "node build.js",
+    "lint": "node build.js"
+  }
+}

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>GoGet Integration Settings</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+        font: 14px/1.5 system-ui, sans-serif;
+        background: #11161e;
+        color: #e6ebf2;
+      }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      p.hint { color: #8b95a5; margin: 0 0 20px; }
+      section {
+        background: #1a212c;
+        border-radius: 10px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+      section h2 { font-size: 14px; margin: 0 0 12px; }
+      label { display: block; margin: 10px 0 4px; color: #b7c0cd; }
+      input[type="text"], input[type="password"], textarea, select {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border: 1px solid #333d4d;
+        border-radius: 8px;
+        background: #11161e;
+        color: #e6ebf2;
+        font: inherit;
+      }
+      textarea { min-height: 84px; resize: vertical; font-family: ui-monospace, monospace; }
+      .check { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+      .check input { width: 16px; height: 16px; }
+      .actions { display: flex; gap: 8px; margin-top: 14px; }
+      button {
+        padding: 8px 16px;
+        border: 1px solid #333d4d;
+        border-radius: 8px;
+        background: #232c39;
+        color: #e6ebf2;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover { background: #2b3646; }
+      #save-status { align-self: center; color: #7cfc9e; }
+      #test-status { font-size: 12px; color: #8b95a5; align-self: center; }
+    </style>
+  </head>
+  <body>
+    <h1>GoGet Integration</h1>
+    <p class="hint">Hand browser downloads to the GoGet desktop app.</p>
+
+    <section>
+      <h2>Interception</h2>
+      <div class="check">
+        <input type="checkbox" id="enabled" />
+        <label for="enabled" style="margin: 0">Intercept downloads and send them to GoGet</label>
+      </div>
+      <div class="check">
+        <input type="checkbox" id="confirm" />
+        <label for="confirm" style="margin: 0">Ask before each handoff</label>
+      </div>
+
+      <label for="site-mode">Per-site rule</label>
+      <select id="site-mode">
+        <option value="all">All sites</option>
+        <option value="except">All sites except…</option>
+        <option value="only">Only…</option>
+      </select>
+      <label for="sites">Hostnames (one per line, subdomains included)</label>
+      <textarea id="sites" placeholder="example.com&#10;cdn.other.org"></textarea>
+    </section>
+
+    <section>
+      <h2>GoGet bridge</h2>
+      <label for="bridge-url">Bridge URL</label>
+      <input type="text" id="bridge-url" placeholder="http://127.0.0.1:7497" />
+      <label for="token">GoGet token</label>
+      <input type="password" id="token" placeholder="Paste the token from the GoGet app" />
+      <p class="hint" style="margin-top: 8px">
+        The token file lives in the GoGet app data directory, e.g.
+        ~/.local/share/dev.goget.desktop/goget/bridge-token on Linux.
+      </p>
+    </section>
+
+    <div class="actions">
+      <button id="save">Save</button>
+      <button id="test">Test connection</button>
+      <span id="save-status"></span>
+      <span id="test-status"></span>
+    </div>
+
+    <script src="options.js"></script>
+  </body>
+</html>
