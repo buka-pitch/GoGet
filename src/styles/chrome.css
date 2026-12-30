@@ -108,7 +108,7 @@
   align-items: stretch;
   flex: none;
   gap: 0;
-  margin: 0;
+  margin: 0 0 0 auto;
 }
 
 .net-stat {
@@ -153,15 +153,14 @@
   white-space: nowrap;
 }
 
-/* Brand zone: real app mark + wordmark, pinned right. */
+/* Brand zone: real app mark + wordmark, first in the header. */
 .net-brand {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
   flex: none;
-  margin-left: auto;
-  padding-left: var(--sp-6);
-  border-left: 1px solid var(--line-strong);
+  padding-right: var(--sp-6);
+  border-right: 1px solid var(--line-strong);
 }
 
 .net-brand-mark {

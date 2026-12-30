@@ -23,6 +23,17 @@ export default function NetworkHeader({
 
   return (
     <header className="net-header" aria-label="Network activity">
+      <div className="net-brand">
+        <img
+          src={gogetMark}
+          alt=""
+          width={22}
+          height={22}
+          className="net-brand-mark"
+        />
+        <span className="net-brand-name">GoGet</span>
+      </div>
+
       <div className="net-identity">
         <div className="net-identity-row">
           <span
@@ -80,17 +91,6 @@ export default function NetworkHeader({
           </dd>
         </div>
       </dl>
-
-      <div className="net-brand">
-        <img
-          src={gogetMark}
-          alt=""
-          width={22}
-          height={22}
-          className="net-brand-mark"
-        />
-        <span className="net-brand-name">GoGet</span>
-      </div>
     </header>
   );
 }
