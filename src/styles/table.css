@@ -387,14 +387,10 @@
   color: var(--text-1);
 }
 
-.spacer-row td,
 .tail-row td {
   padding: 0;
   border: 0;
   background: transparent;
-}
-
-.tail-row td {
   height: 8px;
 }
 
