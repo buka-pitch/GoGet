@@ -428,8 +428,10 @@ pub struct Engine {
     app: AppHandle,
     records: Arc<RwLock<HashMap<String, DownloadRecord>>>,
     runtimes: Arc<StdMutex<HashMap<String, Runtime>>>,
-    storage: Arc<Storage>,
+    pub(crate) storage: Arc<Storage>,
     pub client: reqwest::Client,
+    #[cfg(feature = "torrent")]
+    pub(crate) torrent: Arc<crate::torrent::LibrqbitEngine>,
 }
 
 impl Engine {
@@ -465,7 +467,9 @@ impl Engine {
             app,
             records: Arc::new(RwLock::new(records)),
             runtimes: Arc::new(StdMutex::new(HashMap::new())),
-            storage,
+            storage: storage.clone(),
+            #[cfg(feature = "torrent")]
+            torrent: Arc::new(crate::torrent::LibrqbitEngine::new(data_dir.join("torrents"))),
             client,
         })
     }

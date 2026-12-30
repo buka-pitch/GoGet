@@ -30,7 +30,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 url = "2"
 dirs = "6"
 opener = "0.7"
-librqbit = { version = "=9.1.0", optional = true, default-features = false }
+librqbit = { version = "=9.1.0", optional = true, default-features = false, features = ["rust-tls"] }
 
 [features]
 default = []

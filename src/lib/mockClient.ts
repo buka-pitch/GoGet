@@ -484,6 +484,10 @@ class MockEngine implements DownloadClient {
     return this.cloneRecord(this.sims.get(id)!);
   }
 
+  async addTorrent(): Promise<DownloadRecord> {
+    throw new Error("Torrent downloads are available in the desktop app.");
+  }
+
   async pause(id: string): Promise<DownloadRecord> {
     const sim = this.require(id);
     sim.paused = true;

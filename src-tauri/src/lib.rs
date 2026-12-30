@@ -16,6 +16,21 @@ pub fn run() {
         .setup(|app| {
             let engine =
                 Engine::new(app.handle().clone()).map_err(Box::<dyn std::error::Error>::from)?;
+            #[cfg(feature = "torrent")]
+            {
+                let restore_engine = engine.clone();
+                tauri::async_runtime::spawn(async move {
+                    let records = restore_engine.list().await;
+                    if records.iter().any(|r| r.kind == state::DownloadKind::Torrent) {
+                        if let Err(error) = restore_engine.torrent.restore_handles().await {
+                            eprintln!("goget: could not restore torrent session: {error}");
+                        }
+                        for record in records.into_iter().filter(|r| r.kind == state::DownloadKind::Torrent) {
+                            if let Some(hash) = record.info_hash { let _ = restore_engine.torrent.pause(&hash).await; }
+                        }
+                    }
+                });
+            }
             app.manage(engine);
 
             let new_download =
@@ -297,10 +312,13 @@ pub fn run() {
             commands::get_downloads,
             commands::probe_url,
             commands::start_download,
+            #[cfg(feature = "torrent")]
+            commands::add_torrent,
             commands::resume_download,
             commands::pause_download,
             commands::cancel_download,
             commands::remove_download,
+            commands::remove_download_with_data,
             commands::download_file_exists,
             commands::open_download_folder,
             commands::open_download_file,

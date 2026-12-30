@@ -69,6 +69,12 @@ export interface ProbeInfo {
   contentType: string | null;
 }
 
+export interface AddTorrentInput {
+  source: string;
+  torrentBytes?: number[];
+  savePath: string;
+}
+
 export interface EngineStats {
   activeDownloads: number;
   totalDownloads: number;
