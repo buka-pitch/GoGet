@@ -72,3 +72,33 @@ export const ACTIVE_STATUSES: DownloadStatus[] = [
   "downloading",
   "retrying",
 ];
+
+/** Unfinished includes failed and paused, so pausing never hides a row. */
+export const UNFINISHED_STATUSES: DownloadStatus[] = [
+  "queued",
+  "probing",
+  "downloading",
+  "retrying",
+  "paused",
+  "failed",
+];
+
+export type Category = "all" | "unfinished" | "finished" | "failed";
+export type SortKey = "added" | "name" | "size" | "status";
+export type Density = "default" | "compact" | "comfortable";
+export type Appearance = "system" | "dark" | "light";
+export type OptionalColumn = "host" | "added" | "completed";
+
+export const CATEGORY_LABELS: Record<Category, string> = {
+  all: "All downloads",
+  unfinished: "Unfinished",
+  finished: "Finished",
+  failed: "Failed",
+};
+
+export const SORT_LABELS: Record<SortKey, string> = {
+  added: "Added",
+  name: "Name",
+  size: "Size",
+  status: "Status",
+};
