@@ -402,6 +402,7 @@ pub struct Engine {
     records: Arc<RwLock<HashMap<String, DownloadRecord>>>,
     runtimes: Arc<StdMutex<HashMap<String, Runtime>>>,
     registry_path: Arc<PathBuf>,
+    persist_mutex: Arc<tokio::sync::Mutex<()>>,
     pub client: reqwest::Client,
 }
 
@@ -430,6 +431,7 @@ impl Engine {
             records: Arc::new(RwLock::new(records)),
             runtimes: Arc::new(StdMutex::new(HashMap::new())),
             registry_path: Arc::new(registry_path),
+            persist_mutex: Arc::new(tokio::sync::Mutex::new(())),
             client,
         })
     }
@@ -527,10 +529,16 @@ impl Engine {
         let Ok(json) = serde_json::to_string_pretty(&snapshot) else {
             return;
         };
+        // Serialize whole-file rewrites so two concurrent persists can never
+        // interleave on the same temp file and rename a truncated payload.
+        let _guard = self.persist_mutex.lock().await;
         if let Some(parent) = self.registry_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let tmp = self.registry_path.with_extension("json.tmp");
+        let tmp = self.registry_path.with_extension(format!(
+            "json.tmp.{}",
+            uuid::Uuid::new_v4()
+        ));
         if tokio::fs::write(&tmp, json).await.is_ok() {
             let _ = tokio::fs::rename(&tmp, &*self.registry_path).await;
         }
@@ -548,23 +556,38 @@ impl Engine {
 }
 
 fn load_registry(path: &Path) -> HashMap<String, DownloadRecord> {
-    let mut map: HashMap<String, DownloadRecord> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
-
-    for record in map.values_mut() {
-        for chunk in record.chunks.iter_mut() {
-            chunk.claimed = false;
-            chunk.current = chunk.current.clamp(chunk.start, chunk.end);
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(_) => return HashMap::new(),
+    };
+    match serde_json::from_str::<HashMap<String, DownloadRecord>>(&raw) {
+        Ok(mut map) => {
+            for record in map.values_mut() {
+                for chunk in record.chunks.iter_mut() {
+                    chunk.claimed = false;
+                    chunk.current = chunk.current.clamp(chunk.start, chunk.end);
+                }
+                if record.status.is_active() {
+                    record.status = DownloadStatus::Paused;
+                }
+                record.speed_bytes_per_sec = 0;
+                record.eta_seconds = None;
+            }
+            map
         }
-        if record.status.is_active() {
-            record.status = DownloadStatus::Paused;
+        Err(err) => {
+            // Never silently drop history: keep the unreadable file for
+            // inspection and start from an empty map.
+            let backup = path.with_extension("json.corrupt");
+            let _ = std::fs::copy(path, &backup);
+            eprintln!(
+                "goget: registry {} failed to parse ({err}); backed up to {}",
+                path.display(),
+                backup.display()
+            );
+            HashMap::new()
         }
-        record.speed_bytes_per_sec = 0;
-        record.eta_seconds = None;
     }
-    map
 }
 
 #[cfg(test)]
