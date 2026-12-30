@@ -2,7 +2,7 @@ import { useNetworkActivity } from "../hooks/useNetworkActivity";
 import { formatBytes, formatSpeedOrDash } from "../lib/format";
 import type { SpeedHistory } from "../hooks/useEngine";
 import type { DownloadRecord } from "../types";
-import Sparkline from "./Sparkline";
+import ThroughputGraph from "./ThroughputGraph";
 
 interface NetworkHeaderProps {
   records: DownloadRecord[];
@@ -23,26 +23,21 @@ export default function NetworkHeader({
   return (
     <header className="net-header" aria-label="Network activity">
       <div className="net-identity">
-        <span
-          className={`net-live-dot${live ? " is-live" : ""}`}
-          aria-hidden="true"
-        />
-        <span className="net-title">Network</span>
+        <div className="net-identity-row">
+          <span
+            className={`net-live-dot${live ? " is-live" : ""}`}
+            aria-hidden="true"
+          />
+          <span className="net-title">Network overview</span>
+        </div>
+        <p className="net-subtitle">Aggregate throughput · last 60 s</p>
       </div>
 
-      <div className="net-wave" aria-hidden="true">
-        <Sparkline
-          values={activity.series}
-          color="var(--accent)"
-          width={160}
-          height={24}
-          strokeWidth={1.5}
-          fillOpacity={0.14}
-          showDot={false}
-        />
+      <div className="net-graph" aria-hidden="true">
+        <ThroughputGraph values={activity.series} />
       </div>
 
-      <dl className="net-stats">
+      <dl className="net-stats" aria-label="Network stats">
         <div className="net-stat net-stat-speed">
           <dt className="net-stat-label" title="Aggregate throughput">
             Speed
