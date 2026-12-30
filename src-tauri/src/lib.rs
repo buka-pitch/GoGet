@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod downloader;
 pub mod state;
+pub mod storage;
 pub mod worker;
 
 use state::Engine;
@@ -310,7 +311,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(engine) = app.try_state::<Engine>() {
-                    tauri::async_runtime::block_on(engine.persist_registry());
+                    tauri::async_runtime::block_on(engine.persist_all());
                 }
             }
         });

@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
+
+use crate::storage::{Storage, DB_FILE, REGISTRY_FILE};
 
 /// A worker only steals when the remaining range is larger than this.
 pub const MIN_STEAL_BYTES: u64 = 1024 * 1024;
@@ -15,7 +17,6 @@ pub const MIN_CHUNK_BYTES: u64 = 256 * 1024;
 pub const MAX_THREADS: usize = 32;
 /// Do not let work-stealing explode the chunk map beyond this.
 pub const MAX_CHUNKS: usize = 128;
-pub const REGISTRY_FILE: &str = "registry.json";
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -401,8 +402,7 @@ pub struct Engine {
     app: AppHandle,
     records: Arc<RwLock<HashMap<String, DownloadRecord>>>,
     runtimes: Arc<StdMutex<HashMap<String, Runtime>>>,
-    registry_path: Arc<PathBuf>,
-    persist_mutex: Arc<tokio::sync::Mutex<()>>,
+    storage: Arc<Storage>,
     pub client: reqwest::Client,
 }
 
@@ -415,8 +415,17 @@ impl Engine {
             .join("goget");
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("Cannot create app data directory: {e}"))?;
-        let registry_path = data_dir.join(REGISTRY_FILE);
-        let records = load_registry(&registry_path);
+        let storage = Arc::new(Storage::open(&data_dir.join(DB_FILE))?);
+        // One-time migration from the legacy whole-file registry.
+        match storage.migrate_legacy_json(&data_dir.join(REGISTRY_FILE)) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("goget: migrated {n} records from registry.json to SQLite"),
+            Err(err) => eprintln!("goget: legacy registry migration failed: {err}"),
+        }
+        let mut records = storage
+            .load_all()
+            .map_err(|e| format!("Cannot load download registry: {e}"))?;
+        prepare_loaded_records(&mut records);
 
         let client = reqwest::Client::builder()
             .user_agent(format!("GoGet/{} work-stealing downloader", env!("CARGO_PKG_VERSION")))
@@ -430,8 +439,7 @@ impl Engine {
             app,
             records: Arc::new(RwLock::new(records)),
             runtimes: Arc::new(StdMutex::new(HashMap::new())),
-            registry_path: Arc::new(registry_path),
-            persist_mutex: Arc::new(tokio::sync::Mutex::new(())),
+            storage,
             client,
         })
     }
@@ -450,9 +458,9 @@ impl Engine {
     pub async fn upsert(&self, record: DownloadRecord) {
         {
             let mut records = self.records.write().await;
-            records.insert(record.id.clone(), record);
+            records.insert(record.id.clone(), record.clone());
         }
-        self.persist_registry().await;
+        self.persist_record(&record).await;
     }
 
     pub async fn mutate<F>(&self, id: &str, f: F) -> Option<DownloadRecord>
@@ -472,7 +480,7 @@ impl Engine {
         F: FnOnce(&mut DownloadRecord),
     {
         let record = self.mutate(id, f).await?;
-        self.persist_registry().await;
+        self.persist_record(&record).await;
         Some(record)
     }
 
@@ -481,7 +489,9 @@ impl Engine {
             let mut records = self.records.write().await;
             records.remove(id);
         }
-        self.persist_registry().await;
+        if let Err(err) = self.storage.delete_record(id) {
+            eprintln!("goget: registry delete failed for {id}: {err}");
+        }
     }
 
     pub fn control(&self, id: &str) -> Option<Arc<Control>> {
@@ -521,26 +531,22 @@ impl Engine {
         let _ = self.app.emit("download-progress", payload);
     }
 
-    pub async fn persist_registry(&self) {
+    /// Durably write one record. Each call is a single-row transaction, so
+    /// concurrent persists cannot truncate or clobber each other.
+    pub async fn persist_record(&self, record: &DownloadRecord) {
+        if let Err(err) = self.storage.upsert_record(record) {
+            eprintln!("goget: registry persist failed for {}: {err}", record.id);
+        }
+    }
+
+    /// Reconcile the whole in-memory map into the database. Used on app exit.
+    pub async fn persist_all(&self) {
         let snapshot: Vec<DownloadRecord> = {
             let records = self.records.read().await;
             records.values().cloned().collect()
         };
-        let Ok(json) = serde_json::to_string_pretty(&snapshot) else {
-            return;
-        };
-        // Serialize whole-file rewrites so two concurrent persists can never
-        // interleave on the same temp file and rename a truncated payload.
-        let _guard = self.persist_mutex.lock().await;
-        if let Some(parent) = self.registry_path.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
-        }
-        let tmp = self.registry_path.with_extension(format!(
-            "json.tmp.{}",
-            uuid::Uuid::new_v4()
-        ));
-        if tokio::fs::write(&tmp, json).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp, &*self.registry_path).await;
+        for record in &snapshot {
+            self.persist_record(record).await;
         }
     }
 
@@ -555,38 +561,19 @@ impl Engine {
     }
 }
 
-fn load_registry(path: &Path) -> HashMap<String, DownloadRecord> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(_) => return HashMap::new(),
-    };
-    match serde_json::from_str::<HashMap<String, DownloadRecord>>(&raw) {
-        Ok(mut map) => {
-            for record in map.values_mut() {
-                for chunk in record.chunks.iter_mut() {
-                    chunk.claimed = false;
-                    chunk.current = chunk.current.clamp(chunk.start, chunk.end);
-                }
-                if record.status.is_active() {
-                    record.status = DownloadStatus::Paused;
-                }
-                record.speed_bytes_per_sec = 0;
-                record.eta_seconds = None;
-            }
-            map
+/// Reset runtime-only state on records loaded from disk. A record that was
+/// mid-download when the app closed resumes as Paused, never as active.
+fn prepare_loaded_records(map: &mut HashMap<String, DownloadRecord>) {
+    for record in map.values_mut() {
+        for chunk in record.chunks.iter_mut() {
+            chunk.claimed = false;
+            chunk.current = chunk.current.clamp(chunk.start, chunk.end);
         }
-        Err(err) => {
-            // Never silently drop history: keep the unreadable file for
-            // inspection and start from an empty map.
-            let backup = path.with_extension("json.corrupt");
-            let _ = std::fs::copy(path, &backup);
-            eprintln!(
-                "goget: registry {} failed to parse ({err}); backed up to {}",
-                path.display(),
-                backup.display()
-            );
-            HashMap::new()
+        if record.status.is_active() {
+            record.status = DownloadStatus::Paused;
         }
+        record.speed_bytes_per_sec = 0;
+        record.eta_seconds = None;
     }
 }
 

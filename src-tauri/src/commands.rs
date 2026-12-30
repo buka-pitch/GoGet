@@ -271,7 +271,6 @@ fn spawn_session(engine: Engine, record: DownloadRecord) {
             engine.untrack(&id);
             if let Some(updated) = updated {
                 engine.remove_lock(&updated.save_path).await;
-                engine.persist_registry().await;
                 engine.emit(&updated);
             }
             return;
@@ -369,7 +368,7 @@ fn spawn_session(engine: Engine, record: DownloadRecord) {
             if ticks % LOCK_INTERVAL_TICKS == 0 {
                 if let Some(rec) = &updated {
                     engine.persist_lock(rec).await;
-                    engine.persist_registry().await;
+                    engine.persist_record(rec).await;
                 }
             }
 

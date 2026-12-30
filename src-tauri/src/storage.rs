@@ -1,0 +1,431 @@
+//! SQLite-backed persistence for the download registry.
+//!
+//! The database lives next to the old JSON registry and is the sole store
+//! once created. Per-record writes replace the previous whole-file rewrite,
+//! so concurrent persists can never truncate or clobber each other.
+
+use crate::state::{Chunk, DownloadRecord, DownloadStatus};
+use rusqlite::{params, Connection};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+pub const DB_FILE: &str = "goget.sqlite3";
+pub const REGISTRY_FILE: &str = "registry.json";
+
+pub struct Storage {
+    conn: Mutex<Connection>,
+}
+
+fn status_to_text(status: &DownloadStatus) -> &'static str {
+    match status {
+        DownloadStatus::Queued => "queued",
+        DownloadStatus::Probing => "probing",
+        DownloadStatus::Downloading => "downloading",
+        DownloadStatus::Paused => "paused",
+        DownloadStatus::Retrying => "retrying",
+        DownloadStatus::Completed => "completed",
+        DownloadStatus::Failed => "failed",
+    }
+}
+
+fn status_from_text(raw: &str) -> Option<DownloadStatus> {
+    Some(match raw {
+        "queued" => DownloadStatus::Queued,
+        "probing" => DownloadStatus::Probing,
+        "downloading" => DownloadStatus::Downloading,
+        "paused" => DownloadStatus::Paused,
+        "retrying" => DownloadStatus::Retrying,
+        "completed" => DownloadStatus::Completed,
+        "failed" => DownloadStatus::Failed,
+        _ => return None,
+    })
+}
+
+impl Storage {
+    pub fn open(db_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Cannot create data directory: {e}"))?;
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("Cannot open database {}: {e}", db_path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("Cannot enable WAL: {e}"))?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(|e| format!("Cannot set synchronous mode: {e}"))?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| format!("Cannot enable foreign keys: {e}"))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS downloads (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                save_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                host TEXT NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                downloaded_bytes INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                threads INTEGER NOT NULL,
+                supports_ranges INTEGER NOT NULL,
+                content_type TEXT,
+                created_at INTEGER NOT NULL,
+                completed_at INTEGER,
+                elapsed_seconds INTEGER NOT NULL,
+                attempts INTEGER NOT NULL,
+                error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS chunks (
+                download_id TEXT NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+                id INTEGER NOT NULL,
+                start_byte INTEGER NOT NULL,
+                end_byte INTEGER NOT NULL,
+                current_byte INTEGER NOT NULL,
+                PRIMARY KEY (download_id, id)
+            );",
+        )
+        .map_err(|e| format!("Cannot create schema: {e}"))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn load_all(&self) -> Result<HashMap<String, DownloadRecord>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, url, save_path, file_name, host, total_bytes, downloaded_bytes,
+                        status, threads, supports_ranges, content_type, created_at,
+                        completed_at, elapsed_seconds, attempts, error
+                 FROM downloads",
+            )
+            .map_err(|e| format!("Cannot read downloads: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(DownloadRecord {
+                    id: row.get(0)?,
+                    url: row.get(1)?,
+                    save_path: row.get(2)?,
+                    file_name: row.get(3)?,
+                    host: row.get(4)?,
+                    total_bytes: row.get::<_, i64>(5)?.max(0) as u64,
+                    downloaded_bytes: row.get::<_, i64>(6)?.max(0) as u64,
+                    status: status_from_text(&row.get::<_, String>(7)?)
+                        .unwrap_or(DownloadStatus::Paused),
+                    threads: row.get::<_, i64>(8)?.max(1) as usize,
+                    supports_ranges: row.get::<_, i64>(9)? != 0,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    chunks: Vec::new(),
+                    content_type: row.get(10)?,
+                    created_at: row.get(11)?,
+                    completed_at: row.get(12)?,
+                    elapsed_seconds: row.get::<_, i64>(13)?.max(0) as u64,
+                    attempts: row.get::<_, i64>(14)?.max(0) as u32,
+                    error: row.get(15)?,
+                })
+            })
+            .map_err(|e| format!("Cannot read downloads: {e}"))?;
+
+        let mut map = HashMap::new();
+        for record in rows {
+            let record = record.map_err(|e| format!("Cannot read download row: {e}"))?;
+            map.insert(record.id.clone(), record);
+        }
+
+        let mut chunk_stmt = conn
+            .prepare(
+                "SELECT download_id, id, start_byte, end_byte, current_byte
+                 FROM chunks ORDER BY id",
+            )
+            .map_err(|e| format!("Cannot read chunks: {e}"))?;
+        let chunk_rows = chunk_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, i64>(2)?.max(0) as u64,
+                    row.get::<_, i64>(3)?.max(0) as u64,
+                    row.get::<_, i64>(4)?.max(0) as u64,
+                ))
+            })
+            .map_err(|e| format!("Cannot read chunks: {e}"))?;
+        for row in chunk_rows {
+            let (download_id, id, start, end, current) =
+                row.map_err(|e| format!("Cannot read chunk row: {e}"))?;
+            if let Some(record) = map.get_mut(&download_id) {
+                record.chunks.push(Chunk {
+                    id,
+                    start,
+                    end,
+                    current,
+                    claimed: false,
+                });
+            }
+        }
+
+        Ok(map)
+    }
+
+    /// Replace one record and its chunk rows atomically.
+    pub fn upsert_record(&self, record: &DownloadRecord) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO downloads (id, url, save_path, file_name, host, total_bytes,
+                                    downloaded_bytes, status, threads, supports_ranges,
+                                    content_type, created_at, completed_at, elapsed_seconds,
+                                    attempts, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(id) DO UPDATE SET
+                url = excluded.url,
+                save_path = excluded.save_path,
+                file_name = excluded.file_name,
+                host = excluded.host,
+                total_bytes = excluded.total_bytes,
+                downloaded_bytes = excluded.downloaded_bytes,
+                status = excluded.status,
+                threads = excluded.threads,
+                supports_ranges = excluded.supports_ranges,
+                content_type = excluded.content_type,
+                created_at = excluded.created_at,
+                completed_at = excluded.completed_at,
+                elapsed_seconds = excluded.elapsed_seconds,
+                attempts = excluded.attempts,
+                error = excluded.error",
+            params![
+                record.id,
+                record.url,
+                record.save_path,
+                record.file_name,
+                record.host,
+                record.total_bytes as i64,
+                record.downloaded_bytes as i64,
+                status_to_text(&record.status),
+                record.threads as i64,
+                record.supports_ranges as i64,
+                record.content_type,
+                record.created_at,
+                record.completed_at,
+                record.elapsed_seconds as i64,
+                record.attempts as i64,
+                record.error,
+            ],
+        )
+        .map_err(|e| format!("Cannot write download {}: {e}", record.id))?;
+        tx.execute("DELETE FROM chunks WHERE download_id = ?1", params![record.id])
+            .map_err(|e| e.to_string())?;
+        for chunk in &record.chunks {
+            tx.execute(
+                "INSERT INTO chunks (download_id, id, start_byte, end_byte, current_byte)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    record.id,
+                    chunk.id as i64,
+                    chunk.start as i64,
+                    chunk.end as i64,
+                    chunk.current as i64,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| format!("Cannot commit: {e}"))
+    }
+
+    pub fn delete_record(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])
+            .map_err(|e| format!("Cannot delete download {id}: {e}"))?;
+        Ok(())
+    }
+
+    /// Import a legacy `registry.json` into the database. The file is renamed
+    /// to `registry.json.migrated` after a successful import and is never
+    /// deleted, so nothing is lost even if the import partially fails.
+    pub fn migrate_legacy_json(&self, json_path: &Path) -> Result<usize, String> {
+        let raw = match std::fs::read_to_string(json_path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(format!("Cannot read {}: {err}", json_path.display())),
+        };
+
+        let imported: usize = match serde_json::from_str::<
+            HashMap<String, DownloadRecord>,
+        >(&raw)
+        {
+            Ok(records) => {
+                let mut count = 0;
+                for record in records.values() {
+                    // Only import what the database does not already have; the
+                    // database is authoritative once it exists.
+                    let exists = {
+                        let conn = self.conn.lock().unwrap();
+                        conn.query_row(
+                            "SELECT 1 FROM downloads WHERE id = ?1",
+                            params![record.id],
+                            |_| Ok(()),
+                        )
+                        .is_ok()
+                    };
+                    if !exists && self.upsert_record(record).is_ok() {
+                        count += 1;
+                    }
+                }
+                count
+            }
+            Err(err) => {
+                eprintln!(
+                    "goget: legacy registry {} failed to parse ({err}); leaving file in place",
+                    json_path.display()
+                );
+                return Ok(0);
+            }
+        };
+
+        let migrated = json_path.with_extension("json.migrated");
+        if let Err(err) = std::fs::rename(json_path, &migrated) {
+            eprintln!(
+                "goget: imported {imported} records but could not rename {}: {err}",
+                json_path.display()
+            );
+        }
+        Ok(imported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_record(id: &str) -> DownloadRecord {
+        DownloadRecord {
+            id: id.to_string(),
+            url: "https://example.com/file.iso".to_string(),
+            save_path: "/tmp/file.iso".to_string(),
+            file_name: "file.iso".to_string(),
+            host: "example.com".to_string(),
+            total_bytes: 1000,
+            downloaded_bytes: 400,
+            status: DownloadStatus::Downloading,
+            threads: 4,
+            supports_ranges: true,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            chunks: vec![
+                Chunk { id: 0, start: 0, end: 500, current: 300, claimed: true },
+                Chunk { id: 1, start: 500, end: 1000, current: 600, claimed: false },
+            ],
+            content_type: Some("application/octet-stream".to_string()),
+            created_at: 12345,
+            completed_at: None,
+            elapsed_seconds: 12,
+            attempts: 1,
+            error: None,
+        }
+    }
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "goget-storage-test-{tag}-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    #[test]
+    fn upsert_then_load_roundtrips_every_field() {
+        let path = temp_db("roundtrip");
+        let storage = Storage::open(&path).unwrap();
+        let record = sample_record("r1");
+        storage.upsert_record(&record).unwrap();
+
+        let loaded = storage.load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        let got = &loaded["r1"];
+        assert_eq!(got.url, record.url);
+        assert_eq!(got.status, record.status);
+        assert_eq!(got.downloaded_bytes, 400);
+        assert_eq!(got.chunks.len(), 2);
+        assert_eq!(got.chunks[0].current, 300);
+        assert_eq!(got.chunks[1].end, 1000);
+        // Runtime-only flags never persist.
+        assert!(!got.chunks[0].claimed);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn second_upsert_replaces_chunks_instead_of_appending() {
+        let path = temp_db("replace");
+        let storage = Storage::open(&path).unwrap();
+        let mut record = sample_record("r1");
+        storage.upsert_record(&record).unwrap();
+
+        record.chunks.push(Chunk { id: 2, start: 0, end: 0, current: 0, claimed: false });
+        record.downloaded_bytes = 900;
+        record.status = DownloadStatus::Completed;
+        storage.upsert_record(&record).unwrap();
+
+        let loaded = storage.load_all().unwrap();
+        assert_eq!(loaded["r1"].chunks.len(), 3);
+        assert_eq!(loaded["r1"].downloaded_bytes, 900);
+        assert_eq!(loaded["r1"].status, DownloadStatus::Completed);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn delete_removes_record_and_chunks() {
+        let path = temp_db("delete");
+        let storage = Storage::open(&path).unwrap();
+        storage.upsert_record(&sample_record("r1")).unwrap();
+        storage.delete_record("r1").unwrap();
+        assert!(storage.load_all().unwrap().is_empty());
+
+        let conn = Connection::open(&path).unwrap();
+        let chunks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chunks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(chunks, 0);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn migrate_imports_json_and_renames_the_file() {
+        let path = temp_db("migrate");
+        let storage = Storage::open(&path).unwrap();
+
+        let json_path = path.with_extension("json");
+        let mut records = HashMap::new();
+        records.insert("legacy".to_string(), sample_record("legacy"));
+        std::fs::write(&json_path, serde_json::to_string(&records).unwrap()).unwrap();
+
+        assert_eq!(storage.migrate_legacy_json(&json_path).unwrap(), 1);
+        assert!(!json_path.exists());
+        assert!(path.with_extension("json.migrated").exists());
+
+        let loaded = storage.load_all().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded["legacy"].file_name, "file.iso");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(path.with_extension("json.migrated")).ok();
+    }
+
+    #[test]
+    fn migrate_does_not_shadow_existing_rows() {
+        let path = temp_db("shadow");
+        let storage = Storage::open(&path).unwrap();
+        let mut record = sample_record("r1");
+        record.downloaded_bytes = 111;
+        storage.upsert_record(&record).unwrap();
+
+        let mut legacy = sample_record("r1");
+        legacy.downloaded_bytes = 222;
+        let mut records = HashMap::new();
+        records.insert("r1".to_string(), legacy);
+        let json_path = path.with_extension("json");
+        std::fs::write(&json_path, serde_json::to_string(&records).unwrap()).unwrap();
+
+        assert_eq!(storage.migrate_legacy_json(&json_path).unwrap(), 0);
+        assert_eq!(storage.load_all().unwrap()["r1"].downloaded_bytes, 111);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&json_path).ok();
+    }
+}
