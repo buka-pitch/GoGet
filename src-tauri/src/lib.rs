@@ -2,6 +2,7 @@ pub mod commands;
 pub mod downloader;
 pub mod state;
 pub mod storage;
+pub mod torrent;
 pub mod worker;
 
 use state::Engine;

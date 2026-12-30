@@ -118,6 +118,14 @@ pub enum DownloadStatus {
     Failed,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadKind {
+    #[default]
+    Http,
+    Torrent,
+}
+
 impl DownloadStatus {
     pub fn is_active(&self) -> bool {
         matches!(
@@ -151,6 +159,16 @@ impl Chunk {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRecord {
     pub id: String,
+    #[serde(default)]
+    pub kind: DownloadKind,
+    #[serde(default)]
+    pub info_hash: Option<String>,
+    #[serde(default)]
+    pub seeders: Option<u32>,
+    #[serde(default)]
+    pub leechers: Option<u32>,
+    #[serde(default)]
+    pub availability: Option<f64>,
     pub url: String,
     pub save_path: String,
     pub file_name: String,
@@ -195,6 +213,14 @@ pub struct ProgressPayload {
     pub elapsed_seconds: u64,
     pub chunks: Vec<Chunk>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DownloadKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seeders: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leechers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub availability: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -527,6 +553,10 @@ impl Engine {
             elapsed_seconds: record.elapsed_seconds,
             chunks: record.chunks.clone(),
             error: record.error.clone(),
+            kind: Some(record.kind.clone()),
+            seeders: record.seeders,
+            leechers: record.leechers,
+            availability: record.availability,
         };
         let _ = self.app.emit("download-progress", payload);
     }

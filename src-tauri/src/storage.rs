@@ -4,7 +4,7 @@
 //! once created. Per-record writes replace the previous whole-file rewrite,
 //! so concurrent persists can never truncate or clobber each other.
 
-use crate::state::{Chunk, DownloadRecord, DownloadStatus};
+use crate::state::{Chunk, DownloadKind, DownloadRecord, DownloadStatus};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
@@ -85,6 +85,16 @@ impl Storage {
             );",
         )
         .map_err(|e| format!("Cannot create schema: {e}"))?;
+        for (column, declaration) in [("kind", "TEXT"), ("info_hash", "TEXT"), ("seeders", "INTEGER"), ("leechers", "INTEGER"), ("availability", "REAL")] {
+            let mut stmt = conn.prepare("PRAGMA table_info(downloads)").map_err(|e| e.to_string())?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?;
+            let present = names.filter_map(Result::ok).any(|name| name == column);
+            if !present { conn.execute(&format!("ALTER TABLE downloads ADD COLUMN {column} {declaration}"), []).map_err(|e| format!("Cannot migrate downloads.{column}: {e}"))?; }
+        }
+        conn.execute_batch("UPDATE downloads SET kind = 'http' WHERE kind IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS downloads_info_hash_unique ON downloads(info_hash) WHERE info_hash IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS torrent_meta (info_hash TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL, files TEXT NOT NULL);")
+            .map_err(|e| format!("Cannot finalize torrent schema: {e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -96,7 +106,8 @@ impl Storage {
             .prepare(
                 "SELECT id, url, save_path, file_name, host, total_bytes, downloaded_bytes,
                         status, threads, supports_ranges, content_type, created_at,
-                        completed_at, elapsed_seconds, attempts, error
+                        completed_at, elapsed_seconds, attempts, error, kind, info_hash,
+                        seeders, leechers, availability
                  FROM downloads",
             )
             .map_err(|e| format!("Cannot read downloads: {e}"))?;
@@ -123,6 +134,11 @@ impl Storage {
                     elapsed_seconds: row.get::<_, i64>(13)?.max(0) as u64,
                     attempts: row.get::<_, i64>(14)?.max(0) as u32,
                     error: row.get(15)?,
+                    kind: match row.get::<_, Option<String>>(16)?.as_deref() { Some("torrent") => DownloadKind::Torrent, _ => DownloadKind::Http },
+                    info_hash: row.get(17)?,
+                    seeders: row.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u32),
+                    leechers: row.get::<_, Option<i64>>(19)?.map(|v| v.max(0) as u32),
+                    availability: row.get(20)?,
                 })
             })
             .map_err(|e| format!("Cannot read downloads: {e}"))?;
@@ -175,8 +191,8 @@ impl Storage {
             "INSERT INTO downloads (id, url, save_path, file_name, host, total_bytes,
                                     downloaded_bytes, status, threads, supports_ranges,
                                     content_type, created_at, completed_at, elapsed_seconds,
-                                    attempts, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                                    attempts, error, kind, info_hash, seeders, leechers, availability)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
              ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
                 save_path = excluded.save_path,
@@ -192,7 +208,8 @@ impl Storage {
                 completed_at = excluded.completed_at,
                 elapsed_seconds = excluded.elapsed_seconds,
                 attempts = excluded.attempts,
-                error = excluded.error",
+                error = excluded.error, kind = excluded.kind, info_hash = excluded.info_hash,
+                seeders = excluded.seeders, leechers = excluded.leechers, availability = excluded.availability",
             params![
                 record.id,
                 record.url,
@@ -210,6 +227,11 @@ impl Storage {
                 record.elapsed_seconds as i64,
                 record.attempts as i64,
                 record.error,
+                if record.kind == DownloadKind::Torrent { "torrent" } else { "http" },
+                record.info_hash,
+                record.seeders.map(|v| v as i64),
+                record.leechers.map(|v| v as i64),
+                record.availability,
             ],
         )
         .map_err(|e| format!("Cannot write download {}: {e}", record.id))?;
@@ -305,6 +327,11 @@ mod tests {
     fn sample_record(id: &str) -> DownloadRecord {
         DownloadRecord {
             id: id.to_string(),
+            kind: DownloadKind::Http,
+            info_hash: None,
+            seeders: None,
+            leechers: None,
+            availability: None,
             url: "https://example.com/file.iso".to_string(),
             save_path: "/tmp/file.iso".to_string(),
             file_name: "file.iso".to_string(),
@@ -334,6 +361,34 @@ mod tests {
             "goget-storage-test-{tag}-{}.sqlite3",
             uuid::Uuid::new_v4()
         ))
+    }
+
+    #[test]
+    fn opens_legacy_http_database_and_adds_torrent_columns() {
+        let path = temp_db("legacy-http");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE downloads (id TEXT PRIMARY KEY, url TEXT NOT NULL,
+            save_path TEXT NOT NULL, file_name TEXT NOT NULL, host TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL, downloaded_bytes INTEGER NOT NULL, status TEXT NOT NULL,
+            threads INTEGER NOT NULL, supports_ranges INTEGER NOT NULL, content_type TEXT,
+            created_at INTEGER NOT NULL, completed_at INTEGER, elapsed_seconds INTEGER NOT NULL,
+            attempts INTEGER NOT NULL, error TEXT);
+            CREATE TABLE chunks (download_id TEXT NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+            id INTEGER NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+            current_byte INTEGER NOT NULL, PRIMARY KEY(download_id, id));
+            INSERT INTO downloads VALUES ('legacy','https://example.test/a','/tmp/a','a','example.test',10,3,'paused',1,1,NULL,42,NULL,2,0,NULL);").unwrap();
+        drop(conn);
+        let storage = Storage::open(&path).unwrap();
+        let loaded = storage.load_all().unwrap();
+        assert_eq!(loaded["legacy"].downloaded_bytes, 3);
+        assert_eq!(loaded["legacy"].kind, DownloadKind::Http);
+        let conn = Connection::open(&path).unwrap();
+        let cols: Vec<String> = conn.prepare("PRAGMA table_info(downloads)").unwrap()
+            .query_map([], |r| r.get(1)).unwrap().filter_map(Result::ok).collect();
+        for column in ["kind", "info_hash", "seeders", "leechers", "availability"] { assert!(cols.iter().any(|c| c == column)); }
+        drop(conn);
+        drop(storage);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
