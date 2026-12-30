@@ -1,41 +1,86 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientPromise, type DownloadClient } from "../lib/client";
-import type { DownloadRecord, EngineStats, ProgressPayload } from "../types";
+import type { DownloadRecord, ProgressPayload } from "../types";
 
-const HISTORY_POINTS = 90;
+const HISTORY_POINTS = 60;
 
 export interface SpeedHistory {
   [downloadId: string]: number[];
 }
 
-export type Notice = { id: number; kind: "error" | "success"; message: string };
+export type Notice = {
+  id: number;
+  kind: "error" | "success";
+  message: string;
+  onRetry?: () => void;
+};
 
 let noticeSeq = 0;
 
+/**
+ * Engine state. Progress events are coalesced into at most one paint per
+ * animation frame, and the sparkline history is sampled at 1 Hz so telemetry
+ * never causes layout or text churn. There is no stats poll.
+ */
 export function useEngine() {
   const [client, setClient] = useState<DownloadClient | null>(null);
   const [records, setRecords] = useState<Record<string, DownloadRecord>>({});
   const [speedHistory, setSpeedHistory] = useState<SpeedHistory>({});
-  const [stats, setStats] = useState<EngineStats>({
-    activeDownloads: 0,
-    totalDownloads: 0,
-    totalSpeedBytesPerSec: 0,
-  });
   const [loading, setLoading] = useState(true);
+  const [engineError, setEngineError] = useState<string | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const clientRef = useRef<DownloadClient | null>(null);
 
-  const notify = useCallback((kind: Notice["kind"], message: string) => {
+  const notify = useCallback((message: string, onRetry?: () => void) => {
     const id = ++noticeSeq;
-    setNotices((prev) => [...prev.slice(-2), { id, kind, message }]);
+    setNotices((prev) => [
+      ...prev.slice(-1),
+      { id, kind: "error", message, onRetry },
+    ]);
     window.setTimeout(() => {
       setNotices((prev) => prev.filter((n) => n.id !== id));
-    }, kind === "error" ? 6000 : 3200);
+    }, 6000);
   }, []);
 
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
+    let frame: number | null = null;
+    const pending = new Map<string, ProgressPayload>();
+    const lastSample = new Map<string, number>();
+
+    const flush = () => {
+      frame = null;
+      if (pending.size === 0) return;
+      const batch = [...pending.entries()];
+      pending.clear();
+
+      setRecords((prev) => {
+        let next = prev;
+        for (const [, payload] of batch) next = applyProgress(next, payload);
+        return next;
+      });
+
+      const now = Date.now();
+      setSpeedHistory((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, payload] of batch) {
+          const last = lastSample.get(id) ?? 0;
+          if (now - last < 1000) continue;
+          lastSample.set(id, now);
+          const running =
+            payload.status === "downloading" || payload.status === "retrying";
+          const series = [...(next[id] ?? []), running ? payload.speedBytesPerSec : 0];
+          if (series.length > HISTORY_POINTS) {
+            series.splice(0, series.length - HISTORY_POINTS);
+          }
+          next[id] = series;
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
 
     void clientPromise.then((resolved) => {
       if (disposed) return;
@@ -49,62 +94,28 @@ export function useEngine() {
           const map: Record<string, DownloadRecord> = {};
           for (const record of list) map[record.id] = record;
           setRecords(map);
-          setSpeedHistory(() => {
-            const initial: SpeedHistory = {};
-            for (const record of list) {
-              if (record.status === "downloading" && record.speedBytesPerSec > 0) {
-                initial[record.id] = Array.from(
-                  { length: 12 },
-                  () => record.speedBytesPerSec * (0.75 + Math.random() * 0.4),
-                );
-              }
-            }
-            return initial;
-          });
+          setEngineError(null);
         })
-        .catch((err: unknown) => notify("error", String(err)))
+        .catch((err: unknown) => {
+          setEngineError(String(err instanceof Error ? err.message : err));
+        })
         .finally(() => {
           if (!disposed) setLoading(false);
         });
 
-      void refreshStats();
-
       unsubscribe = resolved.subscribe((payload) => {
         if (disposed) return;
-        setRecords((prev) => applyProgress(prev, payload));
-        setSpeedHistory((prev) => {
-          const series = [...(prev[payload.downloadId] ?? [])];
-          series.push(payload.speedBytesPerSec);
-          if (series.length > HISTORY_POINTS) series.splice(0, series.length - HISTORY_POINTS);
-          return { ...prev, [payload.downloadId]: series };
-        });
+        pending.set(payload.downloadId, payload);
+        if (frame === null) frame = window.requestAnimationFrame(flush);
       });
     });
 
     return () => {
       disposed = true;
       unsubscribe?.();
+      if (frame !== null) window.cancelAnimationFrame(frame);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const refreshStats = useCallback(async () => {
-    const active = clientRef.current;
-    if (!active) return;
-    try {
-      setStats(await active.stats());
-    } catch {
-      /* stats are cosmetic; the poll below retries */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!client) return;
-    const timer = window.setInterval(() => {
-      void refreshStats();
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [client, refreshStats]);
 
   const upsert = useCallback((record: DownloadRecord) => {
     setRecords((prev) => {
@@ -112,9 +123,7 @@ export function useEngine() {
       if (!existing) return { ...prev, [record.id]: record };
       return { ...prev, [record.id]: { ...existing, ...record } };
     });
-    setSpeedHistory((prev) =>
-      prev[record.id] ? prev : { ...prev, [record.id]: [] },
-    );
+    setSpeedHistory((prev) => (prev[record.id] ? prev : { ...prev, [record.id]: [] }));
   }, []);
 
   const start = useCallback(
@@ -123,11 +132,9 @@ export function useEngine() {
       if (!active) throw new Error("Engine not ready yet.");
       const record = await active.start(url, savePath, threads);
       upsert(record);
-      notify("success", `Queued ${record.fileName}`);
-      void refreshStats();
       return record;
     },
-    [notify, refreshStats, upsert],
+    [upsert],
   );
 
   const probe = useCallback(async (url: string) => {
@@ -140,39 +147,34 @@ export function useEngine() {
     async (id: string) => {
       const active = clientRef.current;
       if (!active) return;
-      const record = await active.pause(id);
-      upsert(record);
-      notify("success", `Paused ${record.fileName}`);
+      upsert(await active.pause(id));
     },
-    [notify, upsert],
+    [upsert],
   );
 
   const resume = useCallback(
     async (id: string) => {
       const active = clientRef.current;
       if (!active) return;
-      const record = await active.resume(id);
-      upsert(record);
-      notify("success", `Resuming ${record.fileName}`);
+      upsert(await active.resume(id));
     },
-    [notify, upsert],
+    [upsert],
   );
 
   const cancel = useCallback(
     async (id: string) => {
       const active = clientRef.current;
       if (!active) return;
-      const record = await active.cancel(id);
-      upsert(record);
+      upsert(await active.cancel(id));
     },
     [upsert],
   );
 
   const remove = useCallback(
-    async (id: string) => {
+    async (id: string, deleteFile = false) => {
       const active = clientRef.current;
       if (!active) return;
-      await active.remove(id);
+      await active.remove(id, deleteFile);
       setRecords((prev) => {
         const next = { ...prev };
         delete next[id];
@@ -183,9 +185,8 @@ export function useEngine() {
         delete next[id];
         return next;
       });
-      notify("success", "Removed from library");
     },
-    [notify],
+    [],
   );
 
   const openFolder = useCallback(
@@ -195,11 +196,34 @@ export function useEngine() {
       try {
         await active.openFolder(id);
       } catch (err) {
-        notify("error", String(err));
+        notify(String(err instanceof Error ? err.message : err));
       }
     },
     [notify],
   );
+
+  const openFile = useCallback(
+    async (id: string) => {
+      const active = clientRef.current;
+      if (!active) return;
+      try {
+        await active.openFile(id);
+      } catch (err) {
+        notify(String(err instanceof Error ? err.message : err));
+      }
+    },
+    [notify],
+  );
+
+  const fileExists = useCallback(async (id: string) => {
+    const active = clientRef.current;
+    if (!active) return false;
+    try {
+      return await active.fileExists(id);
+    } catch {
+      return false;
+    }
+  }, []);
 
   const defaultDir = useCallback(async () => {
     const active = clientRef.current;
@@ -211,21 +235,11 @@ export function useEngine() {
     }
   }, []);
 
+  /** Stable Added newest-first. Status never influences position. */
   const ordered = useMemo(() => {
-    const list = Object.values(records);
-    const weight: Record<string, number> = {
-      downloading: 0,
-      retrying: 1,
-      queued: 2,
-      probing: 3,
-      paused: 4,
-      failed: 5,
-      completed: 6,
-    };
-    return list.sort((a, b) => {
-      const diff = (weight[a.status] ?? 9) - (weight[b.status] ?? 9);
-      if (diff !== 0) return diff;
-      return b.createdAt - a.createdAt;
+    return Object.values(records).sort((a, b) => {
+      if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
   }, [records]);
 
@@ -235,7 +249,7 @@ export function useEngine() {
     loading,
     records: ordered,
     speedHistory,
-    stats,
+    engineError,
     notices,
     start,
     probe,
@@ -244,8 +258,12 @@ export function useEngine() {
     cancel,
     remove,
     openFolder,
+    openFile,
+    fileExists,
     defaultDir,
+    dismissEngineError: () => setEngineError(null),
     dismissNotice: (id: number) => setNotices((prev) => prev.filter((n) => n.id !== id)),
+    notify,
   };
 }
 

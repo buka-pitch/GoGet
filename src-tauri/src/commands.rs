@@ -166,16 +166,38 @@ pub async fn cancel_download(
 }
 
 #[tauri::command]
-pub async fn remove_download(engine: State<'_, Engine>, id: String) -> Result<(), String> {
+pub async fn remove_download(
+    engine: State<'_, Engine>,
+    id: String,
+    delete_file: Option<bool>,
+) -> Result<(), String> {
     if let Some(control) = engine.control(&id) {
         control.cancel();
         control.pause.store(true, Ordering::SeqCst);
+        await_session_stop(&engine, &id, 40).await;
     }
     if let Some(record) = engine.get(&id).await {
         engine.remove_lock(&record.save_path).await;
+        if delete_file.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&record.save_path).await;
+        }
     }
     engine.forget(&id).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn download_file_exists(
+    engine: State<'_, Engine>,
+    id: String,
+) -> Result<bool, String> {
+    let Some(record) = engine.get(&id).await else {
+        return Ok(false);
+    };
+    Ok(tokio::fs::metadata(&record.save_path)
+        .await
+        .map(|meta| meta.is_file())
+        .unwrap_or(false))
 }
 
 #[tauri::command]
@@ -202,6 +224,18 @@ pub async fn open_download_folder(
     let path = PathBuf::from(&record.save_path);
     let target = path.parent().unwrap_or(&path);
     opener::open(target).map_err(|e| format!("Could not open folder: {e}"))
+}
+
+#[tauri::command]
+pub async fn open_download_file(
+    engine: State<'_, Engine>,
+    id: String,
+) -> Result<(), String> {
+    let record = engine
+        .get(&id)
+        .await
+        .ok_or_else(|| "Download not found.".to_string())?;
+    opener::open(&record.save_path).map_err(|e| format!("Could not open file: {e}"))
 }
 
 fn resolve_destination(save_path: &str, probe: &ProbeInfo) -> PathBuf {

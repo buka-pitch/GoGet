@@ -10,8 +10,10 @@ export interface DownloadClient {
   pause(id: string): Promise<DownloadRecord>;
   resume(id: string): Promise<DownloadRecord>;
   cancel(id: string): Promise<DownloadRecord>;
-  remove(id: string): Promise<void>;
+  remove(id: string, deleteFile?: boolean): Promise<void>;
   openFolder(id: string): Promise<void>;
+  openFile(id: string): Promise<void>;
+  fileExists(id: string): Promise<boolean>;
   defaultDir(): Promise<string>;
   stats(): Promise<EngineStats>;
   subscribe(listener: ProgressListener): () => void;
@@ -35,8 +37,11 @@ async function tauriClient(): Promise<DownloadClient> {
     pause: (id) => invoke<DownloadRecord>("pause_download", { id }),
     resume: (id) => invoke<DownloadRecord>("resume_download", { id }),
     cancel: (id) => invoke<DownloadRecord>("cancel_download", { id }),
-    remove: (id) => invoke<void>("remove_download", { id }),
+    remove: (id, deleteFile = false) =>
+      invoke<void>("remove_download", { id, deleteFile }),
     openFolder: (id) => invoke<void>("open_download_folder", { id }),
+    openFile: (id) => invoke<void>("open_download_file", { id }),
+    fileExists: (id) => invoke<boolean>("download_file_exists", { id }),
     defaultDir: () => invoke<string>("default_download_dir"),
     stats: () => invoke<EngineStats>("get_engine_stats"),
     subscribe: (listener) => {
