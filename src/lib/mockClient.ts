@@ -186,21 +186,29 @@ class MockEngine implements DownloadClient {
 
   /** Deterministic 200-row preview used to verify density and scrolling. */
   private seedDemo(count: number) {
-    const extensions = ["iso", "zip", "mp4", "pdf", "dmg", "tar.gz", "bin", "png", "json", "deb"];
+    const names = [
+      "ubuntu-24.04.3-desktop-amd64.iso",
+      "blender-4.5.2-linux-x64.zip",
+      "cosmos-laundromat-4k-master.mp4",
+      "the-book-of-rust-2nd-edition.pdf",
+      "kdenlive-25.04.2-universal.dmg",
+      "node-v22.12.0-linux-x64.tar.gz",
+      "firmware-update-2026.01.bin",
+      "aurora-borealis-8k-wallpaper.png",
+      "planet-latest-stats.json",
+      "telegram-desktop_6.0.2_amd64.deb",
+      "archlinux-2026.12.01-x86_64-linux-hardened-cachyos-lts-installer-offline.iso",
+      "godot-4.5-stable-linux.x86_64.zip",
+      "obs-studio-31.0.1-linux-x86_64.AppImage",
+      "rust-src-1.84.0.tar.xz",
+      "hashicorp-terraform-1.10.3-linux-amd64.zip",
+      "vitables-3.1.0-py3-none-any.whl",
+    ];
     const hosts = ["cdn.example.com", "releases.example.org", "downloads.example.net"];
     const now = Date.now();
     for (let index = 0; index < count; index += 1) {
       const id = randId();
-      const ext = extensions[index % extensions.length];
-      let name = `download-${String(index + 1).padStart(3, "0")}.${ext}`;
-      if (index === 7) {
-        const suffix = `.${ext}`;
-        const baseLength = 300 - suffix.length;
-        name =
-          "very-long-release-name-"
-            .repeat(Math.ceil(baseLength / 23))
-            .slice(0, baseLength) + suffix;
-      }
+      const name = names[index % names.length];
       const total =
         index < 8
           ? (10 + (index % 4)) * 1024 ** 3
