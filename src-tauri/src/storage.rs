@@ -242,6 +242,10 @@ impl Storage {
     /// Import a legacy `registry.json` into the database. The file is renamed
     /// to `registry.json.migrated` after a successful import and is never
     /// deleted, so nothing is lost even if the import partially fails.
+    ///
+    /// Two legacy shapes exist: a map of id -> record, and an array of
+    /// records (the shape the old code actually wrote). Both parse to a map
+    /// keyed by record id, which is what the database uses.
     pub fn migrate_legacy_json(&self, json_path: &Path) -> Result<usize, String> {
         let raw = match std::fs::read_to_string(json_path) {
             Ok(raw) => raw,
@@ -249,38 +253,39 @@ impl Storage {
             Err(err) => return Err(format!("Cannot read {}: {err}", json_path.display())),
         };
 
-        let imported: usize = match serde_json::from_str::<
-            HashMap<String, DownloadRecord>,
-        >(&raw)
-        {
-            Ok(records) => {
-                let mut count = 0;
-                for record in records.values() {
-                    // Only import what the database does not already have; the
-                    // database is authoritative once it exists.
-                    let exists = {
-                        let conn = self.conn.lock().unwrap();
-                        conn.query_row(
-                            "SELECT 1 FROM downloads WHERE id = ?1",
-                            params![record.id],
-                            |_| Ok(()),
-                        )
-                        .is_ok()
-                    };
-                    if !exists && self.upsert_record(record).is_ok() {
-                        count += 1;
-                    }
+        let legacy: Result<HashMap<String, DownloadRecord>, _> =
+            serde_json::from_str(&raw);
+        let records: HashMap<String, DownloadRecord> = match legacy {
+            Ok(map) => map,
+            Err(_) => match serde_json::from_str::<Vec<DownloadRecord>>(&raw) {
+                Ok(list) => list.into_iter().map(|r| (r.id.clone(), r)).collect(),
+                Err(err) => {
+                    eprintln!(
+                        "goget: legacy registry {} failed to parse ({err}); leaving file in place",
+                        json_path.display()
+                    );
+                    return Ok(0);
                 }
-                count
-            }
-            Err(err) => {
-                eprintln!(
-                    "goget: legacy registry {} failed to parse ({err}); leaving file in place",
-                    json_path.display()
-                );
-                return Ok(0);
-            }
+            },
         };
+
+        // Only import what the database does not already have; the database
+        // is authoritative once it exists.
+        let mut imported = 0;
+        for record in records.values() {
+            let exists = {
+                let conn = self.conn.lock().unwrap();
+                conn.query_row(
+                    "SELECT 1 FROM downloads WHERE id = ?1",
+                    params![record.id],
+                    |_| Ok(()),
+                )
+                .is_ok()
+            };
+            if !exists && self.upsert_record(record).is_ok() {
+                imported += 1;
+            }
+        }
 
         let migrated = json_path.with_extension("json.migrated");
         if let Err(err) = std::fs::rename(json_path, &migrated) {
@@ -406,6 +411,38 @@ mod tests {
         assert_eq!(loaded["legacy"].file_name, "file.iso");
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(path.with_extension("json.migrated")).ok();
+    }
+
+    #[test]
+    fn migrate_accepts_the_array_shape_the_old_code_wrote() {
+        let path = temp_db("array");
+        let storage = Storage::open(&path).unwrap();
+
+        let json_path = path.with_extension("json");
+        std::fs::write(
+            &json_path,
+            serde_json::to_string(&vec![sample_record("arr")]).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(storage.migrate_legacy_json(&json_path).unwrap(), 1);
+        assert!(path.with_extension("json.migrated").exists());
+        assert_eq!(storage.load_all().unwrap()["arr"].file_name, "file.iso");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(path.with_extension("json.migrated")).ok();
+    }
+
+    #[test]
+    fn migrate_leaves_garbage_in_place() {
+        let path = temp_db("garbage");
+        let storage = Storage::open(&path).unwrap();
+        let json_path = path.with_extension("json");
+        std::fs::write(&json_path, "{not json").unwrap();
+
+        assert_eq!(storage.migrate_legacy_json(&json_path).unwrap(), 0);
+        assert!(json_path.exists());
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&json_path).ok();
     }
 
     #[test]
