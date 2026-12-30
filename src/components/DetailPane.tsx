@@ -7,6 +7,7 @@ import {
   shortPath,
 } from "../lib/format";
 import type { Chunk, DownloadRecord } from "../types";
+import ChunkNodeMap, { buildChunkNodes } from "./ChunkNodeMap";
 import Sparkline from "./Sparkline";
 import { CloseIcon, CopyIcon, FolderIcon } from "./icons";
 
@@ -100,6 +101,12 @@ export default function DetailPane({
     () => (single ? decimate(single.chunks) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [single?.id, stripTick],
+  );
+
+  const nodes = useMemo(
+    () => (single ? buildChunkNodes(single) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [single?.id, single?.status, stripTick],
   );
 
   if (selected.length === 0) return null;
@@ -287,6 +294,8 @@ export default function DetailPane({
             ))}
           </div>
         </section>
+
+        <ChunkNodeMap nodes={nodes} />
 
         {single.status === "completed" && (
           <button
