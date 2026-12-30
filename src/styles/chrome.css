@@ -20,35 +20,13 @@
   gap: var(--sp-1);
   flex: none;
   min-width: 0;
+  margin-left: var(--sp-5);
 }
 
 .net-identity-row {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-}
-
-.net-live-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--r-dot);
-  background: var(--text-4);
-}
-
-.net-live-dot.is-live {
-  background: var(--accent);
-  animation: net-pulse 2s var(--ease-linear) infinite;
-}
-
-@keyframes net-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
 }
 
 .net-title {
@@ -61,7 +39,7 @@
 }
 
 .net-subtitle {
-  margin: 0 0 0 9px;
+  margin: 0;
   color: var(--text-3);
   font-size: 11px;
   line-height: 14px;
@@ -221,12 +199,6 @@
 @media (max-width: 759px) {
   .net-brand {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .net-live-dot.is-live {
-    animation: none;
   }
 }
 

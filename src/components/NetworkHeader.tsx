@@ -19,7 +19,6 @@ export default function NetworkHeader({
   active,
 }: NetworkHeaderProps) {
   const activity = useNetworkActivity(records, speedHistory, tick, active);
-  const live = activity.speed > 0;
 
   return (
     <header className="net-header" aria-label="Network activity">
@@ -36,10 +35,6 @@ export default function NetworkHeader({
 
       <div className="net-identity">
         <div className="net-identity-row">
-          <span
-            className={`net-live-dot${live ? " is-live" : ""}`}
-            aria-hidden="true"
-          />
           <span className="net-title">Network overview</span>
         </div>
         <p className="net-subtitle">Aggregate throughput · last 60 s</p>
