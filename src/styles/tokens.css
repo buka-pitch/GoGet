@@ -1,0 +1,137 @@
+/* Design tokens. Dark is the primary theme; light is fully specified. */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --surface-0: #0d0f13;
+  --surface-1: #14171c;
+  --surface-2: #101318;
+  --surface-3: #1b1f27;
+  --row-hover: #191d24;
+  --row-selected: #1a2c45;
+
+  /* Lines */
+  --line: #242933;
+  --line-strong: #6a7488;
+
+  /* Text */
+  --text-1: #e7eaf0;
+  --text-2: #a2a9b6;
+  --text-3: #919aab;
+  --text-4: #8a93a3;
+
+  /* Accent */
+  --accent: #4d8dff;
+  --accent-hover: #6aa1ff;
+  --accent-press: #3f7bea;
+  --focus: #8ab4ff;
+
+  /* Semantics */
+  --ok: #45b880;
+  --warn: #d9a441;
+  --danger: #f26b5e;
+
+  /* Misc */
+  --track: #232833;
+  --scrim: rgba(0, 0, 0, 0.55);
+  --scroll-thumb: #2c333f;
+
+  /* Elevation */
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --shadow-dialog: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.55);
+
+  /* Type */
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI",
+    Roboto, "Noto Sans", Cantarell, Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", "Roboto Mono",
+    Consolas, monospace;
+
+  /* Spacing (4-based with a 2px hairline step) */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+  --sp-7: 20px;
+  --sp-8: 24px;
+  --sp-9: 32px;
+
+  /* Radii */
+  --r-panel: 0;
+  --r-track: 2px;
+  --r-control: 4px;
+  --r-popover: 6px;
+  --r-dot: 999px;
+
+  /* Motion */
+  --dur-1: 90ms;
+  --dur-2: 140ms;
+  --dur-3: 180ms;
+  --dur-4: 220ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-linear: linear;
+
+  /* Metrics */
+  --toolbar-h: 40px;
+  --header-h: 28px;
+  --row-h: 30px;
+  --status-h: 26px;
+  --detail-w: 320px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --surface-0: #f0f2f5;
+  --surface-1: #f7f8fa;
+  --surface-2: #ffffff;
+  --surface-3: #ffffff;
+  --row-hover: #f1f5fb;
+  --row-selected: #e6f0ff;
+
+  --line: #e2e6ed;
+  --line-strong: #7b8594;
+
+  --text-1: #171a1f;
+  --text-2: #4f5866;
+  --text-3: #5c6573;
+  --text-4: #646d7a;
+
+  --accent: #0b63ce;
+  --accent-hover: #0a57b5;
+  --accent-press: #094b9c;
+  --focus: #0b63ce;
+
+  --ok: #16794a;
+  --warn: #8a5a00;
+  --danger: #c0362c;
+
+  --track: #dbe3ee;
+  --scrim: rgba(16, 24, 40, 0.35);
+  --scroll-thumb: #c3cad5;
+
+  --shadow-menu: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-dialog: 0 12px 32px rgba(16, 24, 40, 0.16);
+  --shadow-popover: 0 1px 2px rgba(16, 24, 40, 0.06);
+}
+
+/* Row density: only the row height changes. */
+#root[data-density="compact"] {
+  --row-h: 26px;
+}
+#root[data-density="comfortable"] {
+  --row-h: 34px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+    --dur-4: 0ms;
+  }
+}

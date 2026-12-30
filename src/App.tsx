@@ -1,287 +1,1308 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import AddDownloadPanel from "./components/AddDownloadPanel";
-import DownloadCard from "./components/DownloadCard";
-import Sparkline from "./components/Sparkline";
-import StatusPill from "./components/StatusPill";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import AboutDialog from "./components/AboutDialog";
+import AddDialog from "./components/AddDialog";
+import ContextMenu, { type ContextAction } from "./components/ContextMenu";
+import DetailPane from "./components/DetailPane";
+import DownloadRow from "./components/DownloadRow";
+import RemoveDialog from "./components/RemoveDialog";
+import StatusBar from "./components/StatusBar";
+import TableHeader from "./components/TableHeader";
+import Toolbar from "./components/Toolbar";
+import { useAppearance } from "./hooks/useAppearance";
 import { useEngine } from "./hooks/useEngine";
-import { formatBytes, formatSpeed } from "./lib/format";
-import { ACTIVE_STATUSES, type DownloadStatus } from "./types";
+import { useMediaQuery } from "./hooks/useMediaQuery";
+import { usePersistentState } from "./hooks/usePersistentState";
+import { useTelemetryTick } from "./hooks/useTelemetryTick";
+import { buildColumns } from "./lib/columns";
+import {
+  ACTIVE_STATUSES,
+  CATEGORY_LABELS,
+  type Category,
+  type Density,
+  type DownloadRecord,
+  type DownloadStatus,
+  type OptionalColumn,
+  type SortKey,
+} from "./types";
 import "./App.css";
 
-type Filter = "all" | "active" | "paused" | "completed";
+const CATEGORY_ORDER: Category[] = ["all", "unfinished", "finished", "failed"];
 
-const FILTERS: Array<{ key: Filter; label: string }> = [
-  { key: "all", label: "All" },
-  { key: "active", label: "Active" },
-  { key: "paused", label: "Paused" },
-  { key: "completed", label: "Completed" },
-];
+const STATUS_LABEL: Record<DownloadStatus, string> = {
+  queued: "Queued",
+  probing: "Probing",
+  downloading: "Downloading",
+  paused: "Paused",
+  retrying: "Retrying",
+  completed: "Complete",
+  failed: "Failed",
+};
+
+const STATUS_WEIGHT: Record<DownloadStatus, number> = {
+  downloading: 0,
+  retrying: 1,
+  queued: 2,
+  probing: 3,
+  paused: 4,
+  failed: 5,
+  completed: 6,
+};
+
+const ROW_HEIGHTS: Record<Density, number> = {
+  default: 30,
+  compact: 26,
+  comfortable: 34,
+};
+
+const DEFAULT_COLUMNS: Record<OptionalColumn, boolean> = {
+  host: false,
+  added: false,
+  completed: false,
+};
+
+const isTauri = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function inCategory(record: DownloadRecord, category: Category): boolean {
+  if (category === "all") return true;
+  if (category === "unfinished") return record.status !== "completed";
+  if (category === "finished") return record.status === "completed";
+  return record.status === "failed";
+}
+
+function sortRecords(
+  list: DownloadRecord[],
+  key: SortKey,
+  direction: "asc" | "desc",
+): DownloadRecord[] {
+  const sorted = [...list];
+  const sign = direction === "asc" ? 1 : -1;
+  sorted.sort((a, b) => {
+    let diff = 0;
+    if (key === "name") diff = a.fileName.localeCompare(b.fileName);
+    else if (key === "size") diff = a.totalBytes - b.totalBytes;
+    else if (key === "status") diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
+    else diff = a.createdAt - b.createdAt;
+
+    if (diff !== 0) return diff * sign;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return sorted;
+}
+
+function rangeSelection(
+  list: DownloadRecord[],
+  from: number,
+  to: number,
+): Set<string> {
+  const low = Math.min(from, to);
+  const high = Math.max(from, to);
+  return new Set(list.slice(low, high + 1).map((record) => record.id));
+}
 
 export default function App() {
   const engine = useEngine();
-  const [filter, setFilter] = useState<Filter>("all");
-  const [defaultDir, setDefaultDir] = useState("/home/you/Downloads");
-  const [pickingFolder, setPickingFolder] = useState(false);
+  const { appearance, setAppearance } = useAppearance();
+
+  const [category, setCategory] = usePersistentState<Category>(
+    "goget.category",
+    "all",
+  );
+  const [sortKey, setSortKey] = usePersistentState<SortKey>("goget.sort", "added");
+  const [sortDir, setSortDir] = usePersistentState<"asc" | "desc">(
+    "goget.sortDir",
+    "desc",
+  );
+  const [density, setDensity] = usePersistentState<Density>(
+    "goget.density",
+    "default",
+  );
+  const [optionalColumns, setOptionalColumns] = usePersistentState<
+    Record<OptionalColumn, boolean>
+  >("goget.columns", DEFAULT_COLUMNS);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [inspectorKeyboard, setInspectorKeyboard] = useState(false);
+
+  const [search, setSearch] = useState("");
+  const [selection, setSelection] = useState<Set<string>>(() => new Set());
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    id: string;
+  } | null>(null);
+  const [removeTargets, setRemoveTargets] = useState<DownloadRecord[] | null>(null);
+  const [removeInitialDelete, setRemoveInitialDelete] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addInitialUrl, setAddInitialUrl] = useState("");
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [defaultDir, setDefaultDir] = useState("");
+  const [flashIds, setFlashIds] = useState<Set<string>>(() => new Set());
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const tableRef = useRef<HTMLTableElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyButtonRef = useRef<HTMLButtonElement>(null);
+  const removeReturnFocus = useRef<HTMLElement | null>(null);
+
+  const columnsHidden = useMediaQuery("(max-width: 1039px)");
+
+  const hasRunning = engine.records.some(
+    (record) => record.status === "downloading" || record.status === "retrying",
+  );
+  const tick = useTelemetryTick(hasRunning);
 
   useEffect(() => {
+    const root = document.getElementById("root");
+    if (root) root.dataset.density = density;
+  }, [density]);
+
+  useEffect(() => {
+    if (!engine.client) return;
     void engine.defaultDir().then((dir) => {
       if (dir) setDefaultDir(dir);
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [engine.client, engine.defaultDir]);
+
+  useEffect(() => {
+    setBannerDismissed(false);
+  }, [engine.engineError]);
 
   const counts = useMemo(() => {
-    const base: Record<Filter, number> = { all: 0, active: 0, paused: 0, completed: 0 };
+    const result: Record<Category, number> = {
+      all: engine.records.length,
+      unfinished: 0,
+      finished: 0,
+      failed: 0,
+    };
     for (const record of engine.records) {
-      base.all += 1;
-      if (ACTIVE_STATUSES.includes(record.status)) base.active += 1;
-      else if (record.status === "paused" || record.status === "failed") base.paused += 1;
-      else if (record.status === "completed") base.completed += 1;
+      if (record.status !== "completed") result.unfinished += 1;
+      if (record.status === "completed") result.finished += 1;
+      if (record.status === "failed") result.failed += 1;
     }
-    return base;
+    return result;
   }, [engine.records]);
 
   const visible = useMemo(() => {
-    return engine.records.filter((record) => {
-      if (filter === "all") return true;
-      if (filter === "active") return ACTIVE_STATUSES.includes(record.status);
-      if (filter === "paused") return record.status === "paused" || record.status === "failed";
-      return record.status === "completed";
+    const query = search.trim().toLowerCase();
+    const filtered = engine.records.filter((record) => {
+      if (!inCategory(record, category)) return false;
+      if (!query) return true;
+      return (
+        record.fileName.toLowerCase().includes(query) ||
+        record.host.toLowerCase().includes(query)
+      );
     });
-  }, [engine.records, filter]);
+    return sortRecords(filtered, sortKey, sortDir);
+  }, [engine.records, category, search, sortKey, sortDir]);
 
-  const aggregateHistory = useMemo(() => {
-    const length = Math.max(
-      0,
-      ...Object.values(engine.speedHistory).map((series) => series.length),
+  const visibleKey = visible.map((record) => record.id).join("\n");
+
+  useEffect(() => {
+    const ids = new Set(visibleKey ? visibleKey.split("\n") : []);
+    setSelection((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (ids.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setFocusId((prev) =>
+      prev && ids.has(prev) ? prev : (visible[0]?.id ?? null),
     );
-    if (length === 0) return [];
-    const totals = new Array<number>(length).fill(0);
-    for (const series of Object.values(engine.speedHistory)) {
-      const offset = length - series.length;
-      series.forEach((value, index) => {
-        totals[offset + index] += value;
-      });
+    setAnchorId((prev) => (prev && ids.has(prev) ? prev : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleKey]);
+
+  const selectedRecords = useMemo(
+    () => visible.filter((record) => selection.has(record.id)),
+    [visible, selection],
+  );
+
+  const focusedRecord = useMemo(
+    () => (focusId ? (visible.find((record) => record.id === focusId) ?? null) : null),
+    [visible, focusId],
+  );
+
+  const inspectedRecords = useMemo(
+    () => (selectedRecords.length > 0 ? selectedRecords : focusedRecord ? [focusedRecord] : []),
+    [selectedRecords, focusedRecord],
+  );
+
+  useEffect(() => {
+    if (detailOpen && inspectedRecords.length === 0) {
+      setDetailOpen(false);
+      setInspectorKeyboard(false);
     }
-    return totals;
-  }, [engine.speedHistory]);
+  }, [detailOpen, inspectedRecords.length]);
+
+  const columns = useMemo(
+    () =>
+      buildColumns({
+        optional: columnsHidden
+          ? { host: false, added: false, completed: false }
+          : optionalColumns,
+      }),
+    [columnsHidden, optionalColumns],
+  );
+
+  const rowHeight = ROW_HEIGHTS[density];
+  const virtual = visible.length > 500;
+  const viewportRows =
+    Math.ceil(((scrollRef.current?.clientHeight || window.innerHeight) ?? 800) / rowHeight) +
+    20;
+  const startIndex = virtual
+    ? Math.max(0, Math.floor(scrollTop / rowHeight) - 10)
+    : 0;
+  const endIndex = virtual
+    ? Math.min(visible.length, startIndex + viewportRows)
+    : visible.length;
+  const rows = visible.slice(startIndex, endIndex);
+
+  const emptyMode = engine.loading
+    ? "loading"
+    : visible.length > 0
+      ? null
+      : engine.records.length === 0
+        ? "library"
+        : "filtered";
+
+  useEffect(() => {
+    if (emptyMode === "library" || emptyMode === "filtered") {
+      const active = document.activeElement;
+      const typing =
+        active instanceof HTMLElement &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.isContentEditable);
+      if (!typing) emptyButtonRef.current?.focus();
+    }
+  }, [emptyMode]);
+
+  const openAdd = useCallback((initialUrl = "") => {
+    setAddInitialUrl(initialUrl);
+    setAddOpen(true);
+  }, []);
+
+  const focusSearch = useCallback(() => {
+    window.setTimeout(() => {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    }, 0);
+  }, []);
+
+  const changeCategory = useCallback(
+    (next: Category) => {
+      setCategory(next);
+      setScrollTop(0);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    },
+    [setCategory],
+  );
+
+  const openDetailFromKeyboard = useCallback(() => {
+    setInspectorKeyboard(true);
+    setDetailOpen(true);
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    setDetailOpen(false);
+    if (inspectorKeyboard) {
+      setInspectorKeyboard(false);
+      tableRef.current?.focus({ preventScroll: true });
+    }
+  }, [inspectorKeyboard]);
+
+  const toggleDetail = useCallback(() => {
+    if (detailOpen) {
+      closeDetail();
+    } else {
+      setInspectorKeyboard(false);
+      setDetailOpen(true);
+    }
+  }, [detailOpen, closeDetail]);
+
+  useEffect(() => {
+    if (!detailOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || typeof target.closest !== "function") return;
+      if (
+        target.closest(
+          ".detail-pane, .row, .toolbar, .menu, .dialog, .dialog-overlay, .toast, .statusbar",
+        )
+      ) {
+        return;
+      }
+      closeDetail();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [detailOpen, closeDetail]);
+
+  const openAddFromClipboard = useCallback(async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (/^https?:\/\/\S+$/i.test(text)) openAdd(text);
+      else engine.notify("The clipboard does not contain a download address.");
+    } catch {
+      engine.notify("Could not read the clipboard.");
+    }
+  }, [engine, openAdd]);
 
   const handlePickFolder = useCallback(async () => {
     if (engine.mode === "preview") {
-      setPickingFolder(true);
-      window.setTimeout(() => setPickingFolder(false), 400);
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
       return null;
     }
     try {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({ directory: true, multiple: false });
-      if (typeof selected === "string") return selected;
-      return null;
+      return typeof selected === "string" ? selected : null;
     } catch {
       return null;
     }
   }, [engine.mode]);
 
+  const handleStart = useCallback(
+    async (url: string, savePath: string, threads: number) => {
+      const record = await engine.start(url, savePath, threads);
+      setFlashIds((prev) => {
+        const next = new Set(prev);
+        next.add(record.id);
+        return next;
+      });
+      window.setTimeout(() => {
+        setFlashIds((prev) => {
+          if (!prev.has(record.id)) return prev;
+          const next = new Set(prev);
+          next.delete(record.id);
+          return next;
+        });
+      }, 200);
+      return record;
+    },
+    [engine],
+  );
+
+  const commandTargets = useCallback(() => {
+    if (selectedRecords.length > 0) return selectedRecords;
+    const focused = focusId
+      ? engine.records.filter((record) => record.id === focusId)
+      : [];
+    return focused;
+  }, [selectedRecords, focusId, engine.records]);
+
+  const pauseSelected = useCallback(() => {
+    for (const record of commandTargets()) {
+      if (ACTIVE_STATUSES.includes(record.status)) void engine.pause(record.id);
+    }
+  }, [commandTargets, engine]);
+
+  const resumeSelected = useCallback(() => {
+    for (const record of commandTargets()) {
+      if (record.status === "paused" || record.status === "failed") {
+        void engine.resume(record.id);
+      }
+    }
+  }, [commandTargets, engine]);
+
+  const openFileSelected = useCallback(() => {
+    const target = commandTargets().find((record) => record.status === "completed");
+    if (target) void engine.openFile(target.id);
+  }, [commandTargets, engine]);
+
+  const openFolderSelected = useCallback(() => {
+    const target = commandTargets()[0];
+    if (target) void engine.openFolder(target.id);
+  }, [commandTargets, engine]);
+
+  const copyText = useCallback(
+    async (text: string, label: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        engine.notify(`Could not copy the ${label.toLowerCase()}.`);
+      }
+    },
+    [engine],
+  );
+
+  const copySelected = useCallback(
+    (kind: "url" | "path") => {
+      const target = commandTargets()[0];
+      if (!target) return;
+      void copyText(
+        kind === "url" ? target.url : target.savePath,
+        kind === "url" ? "Address" : "Path",
+      );
+    },
+    [commandTargets, copyText],
+  );
+
+  const doRemove = useCallback(
+    async (records: DownloadRecord[], deleteFile: boolean) => {
+      const ids = new Set(records.map((record) => record.id));
+      await Promise.all(records.map((record) => engine.remove(record.id, deleteFile)));
+      const firstIndex = visible.findIndex((record) => ids.has(record.id));
+      const remaining = visible.filter((record) => !ids.has(record.id));
+      const next =
+        remaining[Math.min(Math.max(firstIndex, 0), remaining.length - 1)] ?? null;
+      setSelection(new Set());
+      setAnchorId(next?.id ?? null);
+      setFocusId(next?.id ?? null);
+      setContextMenu(null);
+      setRemoveTargets(null);
+    },
+    [engine, visible],
+  );
+
+  const requestRemove = useCallback(
+    async (
+      records: DownloadRecord[],
+      options: { confirm?: boolean; deleteFile?: boolean } = {},
+    ) => {
+      if (records.length === 0) return;
+      let needsDialog = options.confirm ?? false;
+      if (!needsDialog) {
+        const exists = await Promise.all(
+          records.map((record) => engine.fileExists(record.id)),
+        );
+        needsDialog = exists.some(Boolean);
+      }
+      if (!needsDialog) {
+        await doRemove(records, false);
+        return;
+      }
+      removeReturnFocus.current = document.activeElement as HTMLElement | null;
+      setRemoveInitialDelete(options.deleteFile ?? false);
+      setRemoveTargets(records);
+    },
+    [doRemove, engine],
+  );
+
+  const removeSelected = useCallback(() => {
+    void requestRemove(commandTargets());
+  }, [commandTargets, requestRemove]);
+
+  const handleRowClick = useCallback(
+    (event: ReactMouseEvent, id: string) => {
+      tableRef.current?.focus({ preventScroll: true });
+      const index = visible.findIndex((record) => record.id === id);
+      if (index < 0) return;
+      if (event.shiftKey && anchorId) {
+        const anchorIndex = visible.findIndex((record) => record.id === anchorId);
+        setSelection(
+          rangeSelection(visible, anchorIndex >= 0 ? anchorIndex : index, index),
+        );
+      } else if (event.ctrlKey || event.metaKey) {
+        setSelection((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+        setAnchorId(id);
+      } else {
+        setSelection(new Set([id]));
+        setAnchorId(id);
+      }
+      setFocusId(id);
+    },
+    [visible, anchorId],
+  );
+
+  const selectSingleForMenu = useCallback(
+    (id: string) => {
+      if (!selection.has(id)) {
+        setSelection(new Set([id]));
+        setAnchorId(id);
+      }
+      setFocusId(id);
+    },
+    [selection],
+  );
+
+  const handleRowDoubleClick = useCallback(
+    (event: ReactMouseEvent, id: string) => {
+      event.preventDefault();
+      const record = engine.records.find((item) => item.id === id);
+      if (!record) return;
+      if (record.status === "completed") {
+        void engine.openFile(id);
+        return;
+      }
+      setInspectorKeyboard(false);
+      setDetailOpen(true);
+    },
+    [engine],
+  );
+
+  const handleRowContextMenu = useCallback(
+    (event: ReactMouseEvent, id: string) => {
+      event.preventDefault();
+      selectSingleForMenu(id);
+      setContextMenu({ x: event.clientX, y: event.clientY, id });
+    },
+    [selectSingleForMenu],
+  );
+
+  const handleRowMenuButton = useCallback(
+    (event: ReactMouseEvent, id: string) => {
+      event.preventDefault();
+      event.stopPropagation();
+      selectSingleForMenu(id);
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      setContextMenu({ x: rect.right - 220, y: rect.bottom + 2, id });
+    },
+    [selectSingleForMenu],
+  );
+
+  const moveFocus = useCallback(
+    (index: number, extend: boolean) => {
+      const record = visible[index];
+      if (!record) return;
+      setFocusId(record.id);
+      if (extend) {
+        const anchor =
+          anchorId ??
+          (focusId && visible.some((item) => item.id === focusId) ? focusId : record.id);
+        if (!anchorId) setAnchorId(anchor);
+        const anchorIndex = visible.findIndex((item) => item.id === anchor);
+        setSelection(
+          rangeSelection(visible, anchorIndex >= 0 ? anchorIndex : index, index),
+        );
+      }
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById(`dl-row-${record.id}`)
+          ?.scrollIntoView({ block: "nearest" });
+      });
+    },
+    [visible, anchorId, focusId],
+  );
+
+  const selectAllVisible = useCallback(() => {
+    setSelection(new Set(visible.map((record) => record.id)));
+    if (visible[0]) {
+      setAnchorId(visible[0].id);
+      setFocusId(visible[0].id);
+    }
+  }, [visible]);
+
+  const handleTableKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLTableElement>) => {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key;
+      const focusedIndex = focusId
+        ? visible.findIndex((record) => record.id === focusId)
+        : -1;
+      const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 400) / rowHeight) - 1);
+
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        event.preventDefault();
+        const delta = key === "ArrowDown" ? 1 : -1;
+        const next =
+          focusedIndex < 0
+            ? delta > 0
+              ? 0
+              : visible.length - 1
+            : Math.min(visible.length - 1, Math.max(0, focusedIndex + delta));
+        moveFocus(next, event.shiftKey);
+        return;
+      }
+      if (key === "Home" || key === "End") {
+        event.preventDefault();
+        moveFocus(key === "Home" ? 0 : visible.length - 1, event.shiftKey);
+        return;
+      }
+      if (key === "PageDown" || key === "PageUp") {
+        event.preventDefault();
+        const delta = key === "PageDown" ? page : -page;
+        const next = Math.min(
+          visible.length - 1,
+          Math.max(0, (focusedIndex < 0 ? 0 : focusedIndex) + delta),
+        );
+        moveFocus(next, event.shiftKey);
+        return;
+      }
+      if (key === " " || key === "Spacebar") {
+        event.preventDefault();
+        if (focusId) {
+          setSelection((prev) => {
+            const next = new Set(prev);
+            if (next.has(focusId)) next.delete(focusId);
+            else next.add(focusId);
+            return next;
+          });
+          setAnchorId(focusId);
+        }
+        return;
+      }
+      if (mod && key.toLowerCase() === "a") {
+        event.preventDefault();
+        selectAllVisible();
+        return;
+      }
+      if (mod && event.shiftKey && key.toLowerCase() === "c") {
+        event.preventDefault();
+        copySelected("path");
+        return;
+      }
+      if (mod && key.toLowerCase() === "c") {
+        event.preventDefault();
+        copySelected("url");
+        return;
+      }
+      if (mod && key.toLowerCase() === "o") {
+        event.preventDefault();
+        openFolderSelected();
+        return;
+      }
+      if (mod && event.shiftKey && key === "Delete") {
+        event.preventDefault();
+        void requestRemove(commandTargets(), { confirm: true, deleteFile: true });
+        return;
+      }
+      if (key === "Delete") {
+        event.preventDefault();
+        removeSelected();
+        return;
+      }
+      if (key === "Enter") {
+        event.preventDefault();
+        openDetailFromKeyboard();
+        return;
+      }
+      if (key.toLowerCase() === "p" && !mod && !event.altKey) {
+        event.preventDefault();
+        pauseSelected();
+        return;
+      }
+      if (key.toLowerCase() === "r" && !mod && !event.altKey) {
+        event.preventDefault();
+        resumeSelected();
+        return;
+      }
+      if (key === "F10" && event.shiftKey) {
+        event.preventDefault();
+        openContextForFocus();
+        return;
+      }
+      if (key === "ContextMenu") {
+        event.preventDefault();
+        openContextForFocus();
+        return;
+      }
+    },
+    [
+      focusId,
+      visible,
+      rowHeight,
+      moveFocus,
+      selectAllVisible,
+      copySelected,
+      openFolderSelected,
+      requestRemove,
+      commandTargets,
+      removeSelected,
+      engine,
+      openDetailFromKeyboard,
+      pauseSelected,
+      resumeSelected,
+    ],
+  );
+
+  function openContextForFocus() {
+    const target =
+      selectedRecords[0] ??
+      (focusId ? engine.records.find((record) => record.id === focusId) : null);
+    if (!target) return;
+    const row = document.getElementById(`dl-row-${target.id}`);
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    setContextMenu({ x: rect.left + 120, y: rect.bottom + 2, id: target.id });
+  }
+
+  const handleContextAction = useCallback(
+    (action: ContextAction) => {
+      if (!contextMenu) return;
+      const contextRecord = engine.records.find(
+        (record) => record.id === contextMenu.id,
+      );
+      if (!contextRecord) return;
+      const targets =
+        selection.has(contextMenu.id) && selectedRecords.length > 1
+          ? selectedRecords
+          : [contextRecord];
+
+      switch (action) {
+        case "open-file":
+          void engine.openFile(contextRecord.id);
+          break;
+        case "open-folder":
+          void engine.openFolder(contextRecord.id);
+          break;
+        case "pause":
+          for (const record of targets) {
+            if (ACTIVE_STATUSES.includes(record.status)) void engine.pause(record.id);
+          }
+          break;
+        case "resume":
+          for (const record of targets) {
+            if (record.status === "paused") void engine.resume(record.id);
+          }
+          break;
+        case "retry":
+          for (const record of targets) {
+            if (record.status === "failed") void engine.resume(record.id);
+          }
+          break;
+        case "copy-url":
+          void copyText(contextRecord.url, "Address");
+          break;
+        case "copy-path":
+          void copyText(contextRecord.savePath, "Path");
+          break;
+        case "details":
+          setInspectorKeyboard(false);
+          setDetailOpen(true);
+          break;
+        case "remove":
+          void requestRemove(targets);
+          break;
+        case "remove-delete":
+          void requestRemove(targets, { confirm: true, deleteFile: true });
+          break;
+      }
+    },
+    [
+      contextMenu,
+      engine,
+      selection,
+      selectedRecords,
+      copyText,
+      requestRemove,
+      setDetailOpen,
+    ],
+  );
+
+  const handleMenuAction = useCallback(
+    (id: string) => {
+      if (id === "new") openAdd();
+      else if (id === "clipboard") void openAddFromClipboard();
+      else if (id === "import") engine.notify("Importing a URL list is not available yet.");
+      else if (id === "exit") {
+        void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
+          getCurrentWindow().close(),
+        );
+      } else if (id === "pause") pauseSelected();
+      else if (id === "resume") resumeSelected();
+      else if (id === "remove") removeSelected();
+      else if (id === "open-file") openFileSelected();
+      else if (id === "open-folder") openFolderSelected();
+      else if (id === "copy-url") copySelected("url");
+      else if (id === "copy-path") copySelected("path");
+      else if (id === "details") toggleDetail();
+      else if (id.startsWith("category:")) {
+        const next = id.slice("category:".length);
+        if (CATEGORY_ORDER.includes(next as Category)) {
+          changeCategory(next as Category);
+        }
+      } else if (id === "categories") {
+        const index = CATEGORY_ORDER.indexOf(category);
+        changeCategory(CATEGORY_ORDER[(index + 1) % CATEGORY_ORDER.length]);
+      } else if (id.startsWith("density:")) {
+        setDensity(id.slice("density:".length) as Density);
+      } else if (id.startsWith("appearance:")) {
+        setAppearance(id.slice("appearance:".length) as "system" | "dark" | "light");
+      } else if (id.startsWith("columns:")) {
+        const column = id.slice("columns:".length) as OptionalColumn;
+        if (column === "host" || column === "added" || column === "completed") {
+          setOptionalColumns((prev) => ({ ...prev, [column]: !prev[column] }));
+        }
+      } else if (id === "focus-search") focusSearch();
+      else if (id === "select-all") selectAllVisible();
+      else if (id === "about") setAboutOpen(true);
+      else if (id.startsWith("options:")) {
+        engine.notify("Settings are not available yet.");
+      }
+    },
+    [
+      openAdd,
+      openAddFromClipboard,
+      engine,
+      pauseSelected,
+      resumeSelected,
+      removeSelected,
+      openFileSelected,
+      openFolderSelected,
+      copySelected,
+      toggleDetail,
+      category,
+      changeCategory,
+      setDensity,
+      setAppearance,
+      setOptionalColumns,
+      focusSearch,
+      selectAllVisible,
+    ],
+  );
+
+  const menuHandlerRef = useRef(handleMenuAction);
+  menuHandlerRef.current = handleMenuAction;
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("goget://menu", (event) => {
+          menuHandlerRef.current(event.payload);
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+
+      if (mod && !event.shiftKey && key === "n") {
+        event.preventDefault();
+        openAdd();
+      } else if (mod && event.shiftKey && key === "v") {
+        event.preventDefault();
+        void openAddFromClipboard();
+      } else if (mod && !event.shiftKey && key === "f") {
+        event.preventDefault();
+        focusSearch();
+      } else if (mod && !event.shiftKey && /^[1-4]$/.test(event.key)) {
+        event.preventDefault();
+        changeCategory(CATEGORY_ORDER[Number(event.key) - 1]);
+      } else if (mod && !event.shiftKey && key === "i") {
+        event.preventDefault();
+        if (detailOpen) closeDetail();
+        else openDetailFromKeyboard();
+      } else if (mod && !event.shiftKey && key === "o") {
+        event.preventDefault();
+        openFolderSelected();
+      } else if (!typing && !mod && event.key === "/") {
+        event.preventDefault();
+        focusSearch();
+      } else if (
+        event.key === "Escape" &&
+        !addOpen &&
+        !removeTargets &&
+        !aboutOpen &&
+        !contextMenu
+      ) {
+        if (detailOpen) closeDetail();
+        else if (search) setSearch("");
+        else if (selection.size > 0) setSelection(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    openAdd,
+    openAddFromClipboard,
+    focusSearch,
+    changeCategory,
+    detailOpen,
+    closeDetail,
+    openDetailFromKeyboard,
+    openFolderSelected,
+    addOpen,
+    removeTargets,
+    aboutOpen,
+    contextMenu,
+    search,
+    selection.size,
+  ]);
+
+  // Status changes only, throttled to one announcement every 2 seconds.
+  const statusRef = useRef(new Map<string, DownloadStatus>());
+  const pendingAnnouncements = useRef<string[]>([]);
+  const announceTimer = useRef<number | null>(null);
+  const lastAnnouncement = useRef(0);
+
+  useEffect(() => {
+    const messages: string[] = [];
+    const present = new Set<string>();
+    const newlyFailed: DownloadRecord[] = [];
+    for (const record of engine.records) {
+      present.add(record.id);
+      const previous = statusRef.current.get(record.id);
+      if (previous !== record.status) {
+        if (previous !== undefined) {
+          messages.push(`${record.fileName}: ${STATUS_LABEL[record.status]}`);
+          if (record.status === "failed") newlyFailed.push(record);
+        }
+        statusRef.current.set(record.id, record.status);
+      }
+    }
+    for (const id of [...statusRef.current.keys()]) {
+      if (!present.has(id)) statusRef.current.delete(id);
+    }
+    for (const record of newlyFailed) {
+      const retryId = record.id;
+      engine.notify(
+        `${record.fileName} failed${record.error ? `: ${record.error}` : "."}`,
+        () => {
+          void engine.resume(retryId);
+        },
+      );
+    }
+    if (messages.length === 0) return;
+
+    pendingAnnouncements.current.push(...messages);
+    const flush = () => {
+      announceTimer.current = null;
+      const batch = pendingAnnouncements.current.splice(0);
+      if (batch.length === 0) return;
+      lastAnnouncement.current = Date.now();
+      setAnnouncement(batch.join(". "));
+    };
+    const now = Date.now();
+    const elapsed = now - lastAnnouncement.current;
+    if (elapsed >= 2000) flush();
+    else if (announceTimer.current === null) {
+      announceTimer.current = window.setTimeout(flush, 2000 - elapsed);
+    }
+  }, [engine.records, engine.notify, engine.resume]);
+
+  useEffect(
+    () => () => {
+      if (announceTimer.current !== null) {
+        window.clearTimeout(announceTimer.current);
+      }
+    },
+    [],
+  );
+
+  const contextRecord = contextMenu
+    ? (engine.records.find((record) => record.id === contextMenu.id) ?? null)
+    : null;
+
+  const showBanner = Boolean(engine.engineError) && !bannerDismissed;
+
+  const addDialog = addOpen ? (
+    <AddDialog
+      defaultDir={defaultDir}
+      initialUrl={addInitialUrl}
+      onProbe={engine.probe}
+      onStart={handleStart}
+      onPause={engine.pause}
+      onPickFolder={handlePickFolder}
+      onClose={() => setAddOpen(false)}
+      returnFocus={addButtonRef}
+    />
+  ) : null;
+
   return (
-    <div className="app-shell">
-      <div className="ambient ambient-a" />
-      <div className="ambient ambient-b" />
+    <>
+      <Toolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchRef={searchRef}
+        onAdd={() => openAdd()}
+        addButtonRef={addButtonRef}
+        onPause={pauseSelected}
+        onResume={resumeSelected}
+        onRemove={removeSelected}
+        onOpenFolder={openFolderSelected}
+        canPause={selectedRecords.some((record) =>
+          ACTIVE_STATUSES.includes(record.status),
+        )}
+        canResume={selectedRecords.some(
+          (record) => record.status === "paused" || record.status === "failed",
+        )}
+        canRemove={selectedRecords.length > 0}
+        category={category}
+        counts={counts}
+        onCategory={changeCategory}
+        sortKey={sortKey}
+        sortDir={sortDir}
+        onSort={(key) => {
+          if (key === sortKey) {
+            setSortDir((direction) => (direction === "desc" ? "asc" : "desc"));
+          } else {
+            setSortKey(key);
+            setSortDir(key === "added" || key === "size" ? "desc" : "asc");
+          }
+        }}
+        density={density}
+        onDensity={setDensity}
+        appearance={appearance}
+        onAppearance={setAppearance}
+        optionalColumns={optionalColumns}
+        onToggleColumn={(column) =>
+          setOptionalColumns((prev) => ({ ...prev, [column]: !prev[column] }))
+        }
+        detailOpen={detailOpen}
+        onToggleDetails={toggleDetail}
+      />
 
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <span className="brand-arrow" />
-          </div>
-          <div className="brand-text">
-            <span className="brand-name">GoGet</span>
-            <span className="brand-tag">work-stealing download engine</span>
-          </div>
+      {showBanner && (
+        <div className="banner" role="alert">
+          <span className="banner-text">{engine.engineError}</span>
+          <button
+            type="button"
+            className="banner-close"
+            aria-label="Dismiss error"
+            onClick={() => setBannerDismissed(true)}
+          >
+            ×
+          </button>
         </div>
+      )}
 
-        <div className="topbar-stats">
-          <div className="topbar-stat">
-            <span className="topbar-label">Live throughput</span>
-            <div className="topbar-speed">
-              <span className="pulse-dot" data-live={engine.stats.activeDownloads > 0} />
-              {formatSpeed(engine.stats.totalSpeedBytesPerSec)}
-            </div>
-          </div>
-          <div className="topbar-divider" />
-          <div className="topbar-stat">
-            <span className="topbar-label">Active</span>
-            <span className="topbar-value">{engine.stats.activeDownloads}</span>
-          </div>
-          <div className="topbar-stat">
-            <span className="topbar-label">Library</span>
-            <span className="topbar-value">{engine.stats.totalDownloads}</span>
-          </div>
-          <div className="topbar-spark">
-            <Sparkline
-              values={aggregateHistory}
-              color="#5fe2ff"
-              width={150}
-              height={38}
-            />
-          </div>
-        </div>
-      </header>
-
-      <main className="main">
-        <AddDownloadPanel
-          defaultDir={defaultDir}
-          previewMode={engine.mode === "preview"}
-          onProbe={engine.probe}
-          onStart={engine.start}
-          onPickFolder={handlePickFolder}
-        />
-
-        <section className="library">
-          <div className="library-head">
-            <div className="library-tabs" role="tablist">
-              {FILTERS.map((tab) => (
-                <button
-                  key={tab.key}
-                  role="tab"
-                  aria-selected={filter === tab.key}
-                  className={`tab ${filter === tab.key ? "tab-active" : ""}`}
-                  onClick={() => setFilter(tab.key)}
-                >
-                  {tab.label}
-                  <span className="tab-count">{counts[tab.key]}</span>
-                </button>
-              ))}
-            </div>
-            <div className="library-hint muted">
-              {pickingFolder ? "Choosing folder..." : "State persists across restarts via .lock files"}
-            </div>
-          </div>
-
-          {engine.loading ? (
-            <div className="empty-state">
-              <div className="spinner" />
-              <p>Booting engine...</p>
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="empty-state">
-              <div className="empty-glyph" aria-hidden="true">
-                <span />
+      <div className="content">
+        <div className="content-row">
+          <div className="table-region">
+            {emptyMode ? (
+              <div className="empty-state">
+                {emptyMode === "loading" ? (
+                  <p className="empty-sub">Loading library…</p>
+                ) : emptyMode === "library" ? (
+                  <>
+                    <h1 className="empty-title">No downloads yet</h1>
+                    <p className="empty-sub">Paste a link or press Ctrl+N.</p>
+                    <button
+                      ref={emptyButtonRef}
+                      type="button"
+                      className="btn btn-primary empty-action"
+                      onClick={() => openAdd()}
+                    >
+                      Add download
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h1 className="empty-title">
+                      {search.trim()
+                        ? "No downloads match your search."
+                        : `Nothing in ${CATEGORY_LABELS[category]}.`}
+                    </h1>
+                    <button
+                      ref={emptyButtonRef}
+                      type="button"
+                      className="link-button empty-action"
+                      onClick={() => {
+                        setSearch("");
+                        changeCategory("all");
+                      }}
+                    >
+                      Show all downloads
+                    </button>
+                  </>
+                )}
               </div>
-              <h3>{emptyTitle(filter)}</h3>
-              <p className="muted">{emptyHint(filter)}</p>
-            </div>
-          ) : (
-            <div className="card-grid">
-              {visible.map((record) => (
-                <DownloadCard
-                  key={record.id}
-                  record={record}
-                  history={engine.speedHistory[record.id] ?? []}
-                  onPause={(id) => void engine.pause(id)}
-                  onResume={(id) => void engine.resume(id)}
-                  onCancel={(id) => void engine.cancel(id)}
-                  onRemove={(id) => void engine.remove(id)}
-                  onOpenFolder={(id) => void engine.openFolder(id)}
-                />
-              ))}
-            </div>
+            ) : (
+              <div
+                ref={scrollRef}
+                className="table-scroll"
+                onScroll={
+                  virtual
+                    ? (event) => setScrollTop(event.currentTarget.scrollTop)
+                    : undefined
+                }
+              >
+                <table
+                  ref={tableRef}
+                  className={`queue ${visible.length >= 100 ? "is-large" : ""}`}
+                  role="grid"
+                  aria-label="Downloads"
+                  aria-rowcount={visible.length + 1}
+                  aria-multiselectable="true"
+                  aria-activedescendant={focusId ? `dl-row-${focusId}` : undefined}
+                  tabIndex={0}
+                  onKeyDown={handleTableKeyDown}
+                  onFocus={() => {
+                    if (!focusId && visible[0]) setFocusId(visible[0].id);
+                  }}
+                >
+                  <colgroup>
+                    {columns.map((column) => (
+                      <col
+                        key={column.key}
+                        className={`col-${column.key}`}
+                        style={column.width ? { width: column.width } : undefined}
+                      />
+                    ))}
+                  </colgroup>
+                  <TableHeader
+                    columns={columns}
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onSort={(key) => {
+                      if (key === sortKey) {
+                        setSortDir((direction) =>
+                          direction === "desc" ? "asc" : "desc",
+                        );
+                      } else {
+                        setSortKey(key);
+                        setSortDir(key === "added" || key === "size" ? "desc" : "asc");
+                      }
+                    }}
+                  />
+                  <tbody>
+                    {startIndex > 0 && (
+                      <tr
+                        className="spacer-row"
+                        aria-hidden="true"
+                        style={{ height: startIndex * rowHeight }}
+                      >
+                        <td colSpan={columns.length} />
+                      </tr>
+                    )}
+                    {rows.map((record, index) => (
+                      <DownloadRow
+                        key={record.id}
+                        record={record}
+                        columns={columns}
+                        selected={selection.has(record.id)}
+                        focused={focusId === record.id}
+                        flash={flashIds.has(record.id)}
+                        tick={tick}
+                        rowIndex={startIndex + index}
+                        onClick={handleRowClick}
+                        onDoubleClick={handleRowDoubleClick}
+                        onContextMenu={handleRowContextMenu}
+                        onMenuButton={handleRowMenuButton}
+                        onPause={(id) => void engine.pause(id)}
+                        onResume={(id) => void engine.resume(id)}
+                        onRetry={(id) => void engine.resume(id)}
+                      />
+                    ))}
+                    {endIndex < visible.length && (
+                      <tr
+                        className="spacer-row"
+                        aria-hidden="true"
+                        style={{ height: (visible.length - endIndex) * rowHeight }}
+                      >
+                        <td colSpan={columns.length} />
+                      </tr>
+                    )}
+                    <tr className="tail-row" aria-hidden="true">
+                      <td colSpan={columns.length} />
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {detailOpen && inspectedRecords.length > 0 && (
+            <DetailPane
+              selected={inspectedRecords}
+              history={engine.speedHistory[inspectedRecords[0]?.id ?? ""] ?? []}
+              tick={tick}
+              autoFocusClose={inspectorKeyboard}
+              onClose={closeDetail}
+              onOpenFile={(id) => void engine.openFile(id)}
+              onOpenFolder={(id) => void engine.openFolder(id)}
+              onCopy={(text, label) => void copyText(text, label)}
+            />
           )}
-        </section>
+        </div>
+      </div>
 
-        <section className="pillars">
-          <Pillar
-            title="Blazing speed"
-            body="Every connection hammers a different byte range. When one finishes early it steals half of the largest remaining range, so no socket sits idle."
-            stat="16x"
-            statLabel="parallel streams"
-          />
-          <Pillar
-            title="Bulletproof resilience"
-            body="Exponential backoff (2s, 4s, 8s...) reconnects dropped streams from the exact byte offset. Nothing is ever re-downloaded from zero."
-            stat="8x"
-            statLabel="retry ladder"
-          />
-          <Pillar
-            title="Set it and forget it"
-            body="A sidecar .lock file records every chunk pointer. Sleep, reboot, or yank the Wi-Fi - resume picks up precisely where it stopped."
-            stat="100%"
-            statLabel="state persisted"
-          />
-        </section>
+      <StatusBar
+        records={engine.records}
+        selected={selectedRecords}
+        mode={engine.mode}
+      />
 
-        <footer className="footer">
-          <span>
-            {engine.mode === "tauri"
-              ? "Connected to the Rust engine over Tauri IPC"
-              : "Browser preview - Rust engine not attached"}
-          </span>
-          <span className="footer-dot" />
-          <span>Tauri v2 + Rust + tokio + reqwest</span>
-        </footer>
-      </main>
+      <div className="live-region sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          record={contextRecord}
+          onAction={handleContextAction}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {removeTargets && (
+        <RemoveDialog
+          records={removeTargets}
+          initialDelete={removeInitialDelete}
+          onCancel={() => setRemoveTargets(null)}
+          onConfirm={(deleteFile) => void doRemove(removeTargets, deleteFile)}
+          returnFocus={removeReturnFocus}
+        />
+      )}
+
+      {addDialog}
+
+      {aboutOpen && (
+        <AboutDialog mode={engine.mode} onClose={() => setAboutOpen(false)} />
+      )}
 
       <div className="toast-stack">
         {engine.notices.map((notice) => (
-          <div key={notice.id} className={`toast toast-${notice.kind}`}>
-            <span>{notice.message}</span>
-            <button onClick={() => engine.dismissNotice(notice.id)} aria-label="Dismiss">
+          <div key={notice.id} className="toast" role="alert">
+            <span className="toast-text">{notice.message}</span>
+            {notice.onRetry && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={() => {
+                  const retry = notice.onRetry;
+                  engine.dismissNotice(notice.id);
+                  retry?.();
+                }}
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              className="toast-close"
+              aria-label="Dismiss"
+              onClick={() => engine.dismissNotice(notice.id)}
+            >
               ×
             </button>
           </div>
         ))}
       </div>
-    </div>
+    </>
   );
 }
-
-function Pillar({
-  title,
-  body,
-  stat,
-  statLabel,
-}: {
-  title: string;
-  body: string;
-  stat: string;
-  statLabel: string;
-}) {
-  return (
-    <article className="pillar">
-      <div className="pillar-stat">
-        <span className="pillar-stat-value">{stat}</span>
-        <span className="pillar-stat-label">{statLabel}</span>
-      </div>
-      <h3>{title}</h3>
-      <p>{body}</p>
-    </article>
-  );
-}
-
-function emptyTitle(filter: Filter): string {
-  switch (filter) {
-    case "active":
-      return "No active downloads";
-    case "paused":
-      return "Nothing paused";
-    case "completed":
-      return "No completed downloads yet";
-    default:
-      return "Your download library is empty";
-  }
-}
-
-function emptyHint(filter: Filter): string {
-  switch (filter) {
-    case "active":
-      return "Paste a link above to spin up the work-stealing pool.";
-    case "paused":
-      return "Paused and failed downloads will appear here, ready to resume.";
-    case "completed":
-      return "Finished files land here with their final speed and elapsed time.";
-    default:
-      return "Drop in a direct file URL to see parallel connections saturate your bandwidth.";
-  }
-}
-
-export { StatusPill };
-export type { DownloadStatus };
-export { formatBytes };

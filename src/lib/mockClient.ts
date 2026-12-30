@@ -21,6 +21,10 @@ type Sim = {
   cancelled: boolean;
   speed: number;
   retryUntil: number;
+  ticks: number;
+  failAt: number | null;
+  failedOnce: boolean;
+  exists: boolean;
 };
 
 const seeds: Array<{
@@ -64,6 +68,57 @@ function randId(): string {
   return `demo-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function demoCount(): number {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("demo");
+    const value = Number(raw);
+    return Number.isInteger(value) && value > 0 ? Math.min(value, 2000) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isEmptyMode(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const value = params.get("empty");
+    return value === "1" || value === "true";
+  } catch {
+    return false;
+  }
+}
+
+function describeUrl(url: string): ProbeInfo {
+  let host = "unknown";
+  let fileName = "download.bin";
+  try {
+    const parsed = new URL(url);
+    host = parsed.host || "unknown";
+    const seg = parsed.pathname.split("/").filter(Boolean).pop();
+    if (seg) fileName = decodeURIComponent(seg);
+  } catch {
+    /* keep the fallbacks */
+  }
+  const size = /[?&]small=1(?:&|$)/.test(url)
+    ? 2 * 1024 * 1024
+    : 480 * 1024 * 1024 + Math.floor(Math.random() * 2_400 * 1024 * 1024);
+  return {
+    url,
+    finalUrl: url,
+    fileName,
+    host,
+    totalBytes: size,
+    supportsRanges: true,
+    contentType: "application/octet-stream",
+  };
+}
+
+function failAfterTicks(url: string): number | null {
+  const lower = url.toLowerCase();
+  if (lower.includes("fail=1") || /\/fail(?:[./_-]|$)/.test(lower)) return 3;
+  return null;
+}
+
 function downloadedOf(chunks: Chunk[]): number {
   return chunks.reduce((acc, c) => acc + (c.current - c.start), 0);
 }
@@ -75,6 +130,12 @@ class MockEngine implements DownloadClient {
   private order: string[] = [];
 
   constructor() {
+    if (isEmptyMode()) return;
+    const demo = demoCount();
+    if (demo > 0) {
+      this.seedDemo(demo);
+      return;
+    }
     for (const seed of seeds) {
       const id = randId();
       const chunks = planChunks(seed.size, NOMINAL_WORKERS);
@@ -113,9 +174,96 @@ class MockEngine implements DownloadClient {
         cancelled: false,
         speed: 0,
         retryUntil: 0,
+        ticks: 0,
+        failAt: null,
+        failedOnce: false,
+        exists: isDone,
       });
       this.order.push(id);
       if (!isDone) this.startLoop(id);
+    }
+  }
+
+  /** Deterministic 200-row preview used to verify density and scrolling. */
+  private seedDemo(count: number) {
+    const extensions = ["iso", "zip", "mp4", "pdf", "dmg", "tar.gz", "bin", "png", "json", "deb"];
+    const hosts = ["cdn.example.com", "releases.example.org", "downloads.example.net"];
+    const now = Date.now();
+    for (let index = 0; index < count; index += 1) {
+      const id = randId();
+      const ext = extensions[index % extensions.length];
+      let name = `download-${String(index + 1).padStart(3, "0")}.${ext}`;
+      if (index === 7) {
+        const suffix = `.${ext}`;
+        const baseLength = 300 - suffix.length;
+        name =
+          "very-long-release-name-"
+            .repeat(Math.ceil(baseLength / 23))
+            .slice(0, baseLength) + suffix;
+      }
+      const total =
+        index < 8
+          ? (10 + (index % 4)) * 1024 ** 3
+          : 48 * 1024 * 1024 + ((index * 7_919) % 4000) * 1024 * 1024;
+      let status: DownloadStatus = "completed";
+      if (index < 8) status = "downloading";
+      else if (index === 8) status = "retrying";
+      else if (index === 9) status = "paused";
+      else if (index === 10) status = "failed";
+      else if (index === 11) status = "queued";
+      const ratio =
+        status === "completed"
+          ? 1
+          : status === "downloading"
+            ? 0.15 + ((index * 13) % 60) / 100
+            : status === "paused"
+              ? 0.42
+              : status === "failed"
+                ? 0.58
+                : 0.05;
+      const chunks = planChunks(total, NOMINAL_WORKERS);
+      chunks.forEach((chunk) => {
+        chunk.current = chunk.start + Math.floor((chunk.end - chunk.start) * ratio);
+      });
+      const record: DownloadRecord = {
+        id,
+        url: `https://${hosts[index % hosts.length]}/files/${encodeURIComponent(name)}`,
+        savePath: `/home/you/Downloads/${name}`,
+        fileName: name,
+        host: hosts[index % hosts.length],
+        totalBytes: total,
+        downloadedBytes: downloadedOf(chunks),
+        status,
+        threads: NOMINAL_WORKERS,
+        supportsRanges: true,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        chunks,
+        contentType: "application/octet-stream",
+        createdAt: now - index * 60_000,
+        completedAt: status === "completed" ? now - index * 60_000 + 120_000 : null,
+        elapsedSeconds: status === "completed" ? 120 : 42,
+        attempts: status === "failed" ? 3 : 0,
+        error:
+          status === "failed"
+            ? "Connection reset by peer after 3 retries. The server closed the socket mid-transfer."
+            : null,
+      };
+      this.sims.set(id, {
+        record,
+        chunks,
+        timer: null,
+        paused: status === "paused" || status === "queued",
+        cancelled: false,
+        speed: 0,
+        retryUntil: 0,
+        ticks: 0,
+        failAt: null,
+        failedOnce: false,
+        exists: status === "completed",
+      });
+      this.order.push(id);
+      if (status === "downloading") this.startLoop(id);
     }
   }
 
@@ -137,6 +285,20 @@ class MockEngine implements DownloadClient {
     const sim = this.sims.get(id);
     if (!sim || sim.paused || sim.cancelled) return;
     if (sim.record.status !== "downloading" && sim.record.status !== "retrying") return;
+
+    sim.ticks += 1;
+    if (sim.failAt !== null && sim.ticks >= sim.failAt) {
+      sim.failedOnce = true;
+      sim.record.status = "failed";
+      sim.record.error =
+        "Connection reset by peer. The server closed the connection mid-transfer.";
+      sim.record.speedBytesPerSec = 0;
+      sim.record.etaSeconds = null;
+      sim.speed = 0;
+      this.stopLoop(id);
+      this.emit(id);
+      return;
+    }
 
     if (Date.now() < sim.retryUntil) {
       sim.record.status = "retrying";
@@ -205,6 +367,7 @@ class MockEngine implements DownloadClient {
     sim.record.status = "completed";
     sim.record.etaSeconds = null;
     sim.speed = 0;
+    sim.exists = true;
     this.stopLoop(id);
     this.emit(id);
   }
@@ -256,37 +419,30 @@ class MockEngine implements DownloadClient {
   }
 
   async probe(url: string): Promise<ProbeInfo> {
-    await new Promise((r) => setTimeout(r, 420));
-    let host = "unknown";
-    let fileName = "download.bin";
-    const parsed = new URL(url);
-    host = parsed.host;
-    const seg = parsed.pathname.split("/").filter(Boolean).pop();
-    if (seg) fileName = decodeURIComponent(seg);
-    const size = 480 * 1024 * 1024 + Math.floor(Math.random() * 2_400 * 1024 * 1024);
-    return {
-      url,
-      finalUrl: url,
-      fileName,
-      host,
-      totalBytes: size,
-      supportsRanges: true,
-      contentType: "application/octet-stream",
-    };
+    await new Promise((r) => setTimeout(r, 160));
+    return describeUrl(url);
   }
 
   async start(url: string, savePath: string, threads: number): Promise<DownloadRecord> {
-    const probe = await this.probe(url);
+    const info = describeUrl(url);
     const id = randId();
-    const chunks = planChunks(probe.totalBytes, threads);
-    const directory = savePath.replace(/[/\\]+$/, "");
+    const chunks = planChunks(info.totalBytes, threads);
+    const trimmed = savePath.trim();
+    const trailingSep = /[/\\]$/.test(trimmed);
+    const cleaned = trimmed.replace(/[/\\]+$/, "");
+    const lastSegment = cleaned.split(/[\\/]/).pop() ?? "";
+    const looksLikeFile = !trailingSep && lastSegment.includes(".");
+    const finalPath = looksLikeFile
+      ? cleaned
+      : `${cleaned || "."}/${info.fileName}`;
+    const fileName = looksLikeFile ? lastSegment : info.fileName;
     const record: DownloadRecord = {
       id,
       url,
-      savePath: `${directory}/${probe.fileName}`,
-      fileName: probe.fileName,
-      host: probe.host,
-      totalBytes: probe.totalBytes,
+      savePath: finalPath,
+      fileName,
+      host: info.host,
+      totalBytes: info.totalBytes,
       downloadedBytes: 0,
       status: "downloading",
       threads,
@@ -294,7 +450,7 @@ class MockEngine implements DownloadClient {
       speedBytesPerSec: 0,
       etaSeconds: null,
       chunks,
-      contentType: probe.contentType,
+      contentType: info.contentType,
       createdAt: Date.now(),
       completedAt: null,
       elapsedSeconds: 0,
@@ -309,6 +465,10 @@ class MockEngine implements DownloadClient {
       cancelled: false,
       speed: 0,
       retryUntil: 0,
+      ticks: 0,
+      failAt: failAfterTicks(url),
+      failedOnce: false,
+      exists: false,
     });
     this.order.unshift(id);
     this.startLoop(id);
@@ -331,8 +491,14 @@ class MockEngine implements DownloadClient {
     const sim = this.require(id);
     sim.paused = false;
     sim.cancelled = false;
+    if (sim.failedOnce) {
+      sim.failedOnce = false;
+      sim.failAt = null;
+    }
+    sim.ticks = 0;
     sim.record.status = "downloading";
     sim.record.error = null;
+    sim.record.attempts = sim.record.attempts > 0 ? sim.record.attempts : 1;
     this.startLoop(id);
     this.emit(id);
     return this.cloneRecord(sim);
@@ -349,7 +515,9 @@ class MockEngine implements DownloadClient {
     return this.cloneRecord(sim);
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, deleteFile = false): Promise<void> {
+    const sim = this.sims.get(id);
+    if (sim && deleteFile) sim.exists = false;
     this.stopLoop(id);
     this.sims.delete(id);
     this.order = this.order.filter((x) => x !== id);
@@ -357,6 +525,15 @@ class MockEngine implements DownloadClient {
 
   async openFolder(): Promise<void> {
     // The browser preview has no filesystem access.
+  }
+
+  async openFile(): Promise<void> {
+    // The browser preview has no filesystem access.
+  }
+
+  async fileExists(id: string): Promise<boolean> {
+    const sim = this.sims.get(id);
+    return Boolean(sim?.exists && sim.record.status === "completed");
   }
 
   async defaultDir(): Promise<string> {
