@@ -108,7 +108,7 @@
   align-items: stretch;
   flex: none;
   gap: 0;
-  margin: 0 0 0 auto;
+  margin: 0;
 }
 
 .net-stat {
@@ -153,6 +153,33 @@
   white-space: nowrap;
 }
 
+/* Brand zone: real app mark + wordmark, pinned right. */
+.net-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--sp-6);
+  border-left: 1px solid var(--line-strong);
+}
+
+.net-brand-mark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-popover);
+}
+
+.net-brand-name {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
 /* Fixed minimums so 1 Hz value changes cannot shift neighbouring stats. */
 .net-stat-speed .net-stat-value,
 .net-stat-peak .net-stat-value {
@@ -172,13 +199,28 @@
 }
 
 @media (max-width: 1159px) {
+  .net-stat {
+    padding: 0 var(--sp-4);
+  }
+
   .net-stat-downloaded {
+    display: none;
+  }
+
+  .net-brand-name {
     display: none;
   }
 }
 
 @media (max-width: 859px) {
   .net-stat-connections {
+    display: none;
+  }
+}
+
+/* Below the 900px minimum window the mark drops last of all. */
+@media (max-width: 759px) {
+  .net-brand {
     display: none;
   }
 }

@@ -3,6 +3,7 @@ import { formatBytes, formatSpeedOrDash } from "../lib/format";
 import type { SpeedHistory } from "../hooks/useEngine";
 import type { DownloadRecord } from "../types";
 import ThroughputGraph from "./ThroughputGraph";
+import gogetMark from "../assets/goget-128.png";
 
 interface NetworkHeaderProps {
   records: DownloadRecord[];
@@ -79,6 +80,17 @@ export default function NetworkHeader({
           </dd>
         </div>
       </dl>
+
+      <div className="net-brand">
+        <img
+          src={gogetMark}
+          alt=""
+          width={22}
+          height={22}
+          className="net-brand-mark"
+        />
+        <span className="net-brand-name">GoGet</span>
+      </div>
     </header>
   );
 }
