@@ -463,6 +463,17 @@ impl Engine {
         Some(record.clone())
     }
 
+    /// Mutate a record and durably record the change in the registry.
+    /// Use for status transitions; per-tick progress stays on `mutate`.
+    pub async fn mutate_persist<F>(&self, id: &str, f: F) -> Option<DownloadRecord>
+    where
+        F: FnOnce(&mut DownloadRecord),
+    {
+        let record = self.mutate(id, f).await?;
+        self.persist_registry().await;
+        Some(record)
+    }
+
     pub async fn forget(&self, id: &str) {
         {
             let mut records = self.records.write().await;
