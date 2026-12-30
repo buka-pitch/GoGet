@@ -6,6 +6,10 @@ GoGet replaces the fragile single-stream download experience of browsers with a 
 multi-connection engine that saturates available bandwidth and survives network drops, sleep, and
 reboots.
 
+| Dark | Light |
+| --- | --- |
+| ![GoGet dark theme - dashboard header, live chunk maps, and download history](docs/screenshots/goget-dark.png) | ![GoGet light theme - dashboard header, live chunk maps, and download history](docs/screenshots/goget-light.png) |
+
 ---
 
 ## Why GoGet exists
