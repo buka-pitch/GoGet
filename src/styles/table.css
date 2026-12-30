@@ -710,7 +710,7 @@
   position: absolute;
   inset: 0;
   transform-origin: bottom center;
-  background: hsl(var(--chunk-hue, 217) 62% 58%);
+  background: hsl(var(--chunk-hue, 217) 62% 68%);
 }
 
 :root[data-theme="light"] .chunk-tick-fill {
