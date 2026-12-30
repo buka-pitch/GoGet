@@ -18,6 +18,7 @@ export interface ChunkNode {
   end: number;
   ratio: number;
   state: NodeState;
+  chunks: number;
 }
 
 const STATE_LABEL: Record<NodeState, string> = {
@@ -29,10 +30,10 @@ const STATE_LABEL: Record<NodeState, string> = {
   failed: "failed",
 };
 
-function stateFor(recordStatus: DownloadRecord["status"], done: boolean, progress: number): NodeState {
+function stateFor(recordStatus: DownloadRecord["status"], done: boolean): NodeState {
   if (done || recordStatus === "completed") return "done";
   if (recordStatus === "failed") return "failed";
-  if (recordStatus === "paused") return progress > 0 ? "paused" : "waiting";
+  if (recordStatus === "paused") return "paused";
   if (recordStatus === "retrying") return "retrying";
   if (recordStatus === "downloading") return "active";
   return "waiting";
@@ -40,28 +41,39 @@ function stateFor(recordStatus: DownloadRecord["status"], done: boolean, progres
 
 /** Build a bounded list of per-chunk byte-space nodes (never more than 48). */
 export function buildChunkNodes(record: DownloadRecord): ChunkNode[] {
-  const chunks = record.chunks;
-  if (chunks.length === 0) return [];
+  if (record.chunks.length === 0) return [];
+
+  // Work-stealing appends split chunks to the end of the array; sort by byte
+  // offset first so node numbering always follows the file's byte-space.
+  const chunks = [...record.chunks].sort(
+    (a, b) => a.start - b.start || a.id - b.id || a.end - b.end,
+  );
 
   if (chunks.length <= MAX_NODES) {
-    return chunks.map((chunk, index) => {
+    return chunks.map((chunk) => {
       const span = chunk.end - chunk.start;
-      const done = chunk.current >= chunk.end;
+      const done = record.status === "completed" || chunk.current >= chunk.end;
       const ratio = done ? 1 : span > 0 ? Math.min(1, Math.max(0, (chunk.current - chunk.start) / span)) : 0;
       return {
-        key: `${chunk.id}-${index}`,
+        key: `chunk-${chunk.id}`,
         start: chunk.start,
         end: chunk.end,
         ratio,
-        state: stateFor(record.status, done, ratio),
+        state: stateFor(record.status, done),
+        chunks: 1,
       };
     });
   }
 
-  const groupSize = Math.ceil(chunks.length / MAX_NODES);
+  const nodeCount = Math.min(MAX_NODES, chunks.length);
+  const base = Math.floor(chunks.length / nodeCount);
+  const extra = chunks.length % nodeCount;
   const nodes: ChunkNode[] = [];
-  for (let index = 0; index < chunks.length; index += groupSize) {
-    const group = chunks.slice(index, index + groupSize);
+  let index = 0;
+  for (let nodeIndex = 0; nodeIndex < nodeCount; nodeIndex += 1) {
+    const size = base + (nodeIndex < extra ? 1 : 0);
+    const group = chunks.slice(index, index + size);
+    index += size;
     const start = Math.min(...group.map((chunk) => chunk.start));
     const end = Math.max(...group.map((chunk) => chunk.end));
     const span = group.reduce((sum, chunk) => sum + Math.max(0, chunk.end - chunk.start), 0);
@@ -70,13 +82,14 @@ export function buildChunkNodes(record: DownloadRecord): ChunkNode[] {
       0,
     );
     const ratio = span > 0 ? doneBytes / span : 0;
-    const allDone = group.every((chunk) => chunk.current >= chunk.end);
+    const allDone = record.status === "completed" || group.every((chunk) => chunk.current >= chunk.end);
     nodes.push({
-      key: `${index}-${group[0].id}`,
+      key: `chunks-${group[0].id}-${group[group.length - 1].id}`,
       start,
       end,
       ratio: allDone ? 1 : ratio,
-      state: stateFor(record.status, allDone, ratio),
+      state: stateFor(record.status, allDone),
+      chunks: group.length,
     });
   }
   return nodes;
@@ -110,7 +123,7 @@ function ChunkNodeMap({ nodes }: ChunkNodeMapProps) {
                 role="listitem"
                 data-node-state={node.state}
                 aria-label={`Node ${index + 1}: ${percent} ${stateLabel}`}
-                title={`Node ${index + 1} · ${formatBytes(node.start)} – ${formatBytes(node.end)} · ${percent} · ${stateLabel}`}
+                title={`Node ${index + 1}${node.chunks > 1 ? ` (${node.chunks} chunks)` : ""} · ${formatBytes(node.start)} – ${formatBytes(node.end)} · ${percent} · ${stateLabel}`}
               >
                 <span className="node-id tnum">{index + 1}</span>
                 <span className="node-track" aria-hidden="true">
