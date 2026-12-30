@@ -1,9 +1,18 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import { buildChunkNodes, type ChunkNode } from "./ChunkNodeMap";
 import type { DownloadRecord } from "../types";
 
 /** Row-context cap: the inspector shows up to 48 nodes, a row stays compact. */
 const ROW_MAX_NODES = 16;
+
+/**
+ * Stable per-chunk hue (golden-angle spread) so a chunk keeps its colour
+ * across updates and can be tracked individually inside the strip.
+ */
+function hueOf(key: string): number {
+  const id = Number(key.match(/\d+/)?.[0] ?? 0);
+  return Math.round((id * 137.508) % 360);
+}
 
 interface ChunkMapCellProps {
   record: DownloadRecord;
@@ -44,6 +53,7 @@ function ChunkMapCell({ record }: ChunkMapCellProps) {
             key={node.key}
             className="chunk-tick"
             data-node-state={node.state}
+            style={{ "--chunk-hue": hueOf(node.key) } as CSSProperties}
             aria-hidden="true"
           >
             <span

@@ -44,7 +44,7 @@ export function buildColumns(options: ColumnOptions): ColumnDef[] {
   );
 
   if (options.chunks !== false) {
-    columns.push({ key: "chunks", label: "Chunks", width: 96, align: "center" });
+    columns.push({ key: "chunks", label: "Chunks", width: 112, align: "center" });
   }
 
   columns.push(

@@ -690,8 +690,9 @@
   display: none;
 }
 
-/* Per-row chunk map column: the node map scaled down to 3px ticks.
-   Same state colours as .node-chip above. */
+/* Per-row chunk map column: the node map scaled down to 4px ticks.
+   Each chunk carries a stable hue (--chunk-hue) so individual chunks are
+   distinguishable; failed/retrying keep their semantic token colours. */
 .chunk-ticks {
   display: inline-flex;
   align-items: center;
@@ -702,7 +703,7 @@
 
 .chunk-tick {
   position: relative;
-  width: 3px;
+  width: 4px;
   height: 14px;
   overflow: hidden;
   border-radius: 1px;
@@ -713,11 +714,11 @@
   position: absolute;
   inset: 0;
   transform-origin: bottom center;
-  background: var(--accent);
+  background: hsl(var(--chunk-hue, 217) 62% 58%);
 }
 
-.chunk-tick[data-node-state="done"] .chunk-tick-fill {
-  background: var(--ok);
+:root[data-theme="light"] .chunk-tick-fill {
+  background: hsl(var(--chunk-hue, 217) 60% 34%);
 }
 
 .chunk-tick[data-node-state="paused"] .chunk-tick-fill {
