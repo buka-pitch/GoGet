@@ -237,3 +237,12 @@ a download that is silently not running.
 - Bandwidth scheduling and per-host concurrency limits
 - Checksum verification and post-download actions
 - System tray + notifications on completion
+
+---
+
+## Contributing
+
+Contributions are welcome — bug reports, docs, UI polish, and engine work all
+help. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide: dev setup
+(the UI previews in a plain browser with demo data, no Rust toolchain needed),
+test expectations, PR guidelines, and where to start.
