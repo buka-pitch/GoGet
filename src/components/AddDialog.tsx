@@ -43,7 +43,7 @@ export default function AddDialog({
 
   const dialog = useRef<HTMLDivElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
-  const busy = probing || starting;
+  const probeInFlight = useRef<{ url: string; promise: Promise<ProbeInfo | null> } | null>(null);
 
   useEffect(() => {
     urlInput.current?.focus();
@@ -115,7 +115,16 @@ export default function AddDialog({
     return null;
   }
 
-  async function runProbe(value: string, fillName: boolean): Promise<ProbeInfo | null> {
+  function runProbe(value: string, fillName: boolean): Promise<ProbeInfo | null> {
+    const promise = probeRequest(value, fillName);
+    probeInFlight.current = { url: value, promise };
+    void promise.then(() => {
+      if (probeInFlight.current?.promise === promise) probeInFlight.current = null;
+    });
+    return promise;
+  }
+
+  async function probeRequest(value: string, fillName: boolean): Promise<ProbeInfo | null> {
     setProbing(true);
     setUrlError(null);
     setFormError(null);
@@ -133,7 +142,7 @@ export default function AddDialog({
   }
 
   async function submit() {
-    if (busy) return;
+    if (starting) return;
     const trimmed = url.trim();
     const nextUrlError = validateUrl(trimmed);
     setUrlError(nextUrlError);
@@ -142,7 +151,13 @@ export default function AddDialog({
     if (nextUrlError || nextPathError) return;
 
     let info = probe && probe.url === trimmed ? probe : null;
-    if (!info) info = await runProbe(trimmed, true);
+    if (!info) {
+      const inFlight = probeInFlight.current;
+      info =
+        inFlight && inFlight.url === trimmed
+          ? await inFlight.promise
+          : await runProbe(trimmed, true);
+    }
     if (!info) return;
 
     setStarting(true);
@@ -170,7 +185,7 @@ export default function AddDialog({
   }
 
   const primaryLabel = probing
-    ? "Checking…"
+    ? "Checking link…"
     : starting
       ? "Adding…"
       : "Add download";
@@ -346,7 +361,7 @@ export default function AddDialog({
             <button type="button" className="btn" onClick={close}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button type="submit" className="btn btn-primary" disabled={starting}>
               {primaryLabel}
             </button>
           </div>

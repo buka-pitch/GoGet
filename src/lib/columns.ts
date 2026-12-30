@@ -6,6 +6,7 @@ export type ColumnKey =
   | "host"
   | "size"
   | "progress"
+  | "chunks"
   | "speed"
   | "time"
   | "added"
@@ -23,6 +24,8 @@ export interface ColumnDef {
 
 export interface ColumnOptions {
   optional: Record<OptionalColumn, boolean>;
+  /** Realtime chunk-map column; dropped at narrow widths. Defaults to true. */
+  chunks?: boolean;
 }
 
 export function buildColumns(options: ColumnOptions): ColumnDef[] {
@@ -38,6 +41,13 @@ export function buildColumns(options: ColumnOptions): ColumnDef[] {
   columns.push(
     { key: "size", label: "Size", width: 88, align: "right", sortable: "size" },
     { key: "progress", label: "Progress", width: 180, align: "left" },
+  );
+
+  if (options.chunks !== false) {
+    columns.push({ key: "chunks", label: "Chunks", width: 112, align: "center" });
+  }
+
+  columns.push(
     { key: "speed", label: "Speed", width: 88, align: "right" },
     { key: "time", label: "Time left", width: 68, align: "right" },
   );

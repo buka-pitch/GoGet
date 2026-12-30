@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod downloader;
 pub mod state;
+pub mod storage;
 pub mod worker;
 
 use state::Engine;
@@ -305,6 +306,13 @@ pub fn run() {
             commands::default_download_dir,
             commands::get_engine_stats,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running GoGet");
+        .build(tauri::generate_context!())
+        .expect("error while building GoGet")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(engine) = app.try_state::<Engine>() {
+                    tauri::async_runtime::block_on(engine.persist_all());
+                }
+            }
+        });
 }

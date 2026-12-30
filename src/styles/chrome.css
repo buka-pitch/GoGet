@@ -1,5 +1,207 @@
 /* Shell chrome: toolbar, menus, status bar, banners, toasts, empty states. */
 
+/* Network activity header: topmost webview row, above the toolbar. */
+.net-header {
+  grid-area: nethead;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  height: var(--nethead-h);
+  padding: 0 var(--sp-6);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.net-identity {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-1);
+  flex: none;
+  min-width: 0;
+  margin-left: var(--sp-5);
+}
+
+.net-identity-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.net-title {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.net-subtitle {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+/* The signature element: aggregate throughput area chart. */
+.net-graph {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.net-graph-svg {
+  display: block;
+}
+
+.net-graph-svg .net-graph-grid {
+  stroke: var(--line);
+}
+
+.net-graph-svg .net-graph-baseline {
+  stroke: var(--line-strong);
+}
+
+.net-graph-svg .net-graph-area {
+  fill: var(--accent);
+  fill-opacity: 0.14;
+}
+
+.net-graph-svg .net-graph-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.net-graph-svg .net-graph-dot {
+  fill: var(--accent);
+}
+
+.net-stats {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  gap: 0;
+  margin: 0 0 0 auto;
+}
+
+.net-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 var(--sp-6);
+}
+
+.net-stat:first-child {
+  padding-left: 0;
+}
+
+.net-stat + .net-stat {
+  border-left: 1px solid var(--line-strong);
+}
+
+.net-stat:last-child {
+  padding-right: 0;
+}
+
+.net-stat-label {
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.net-stat-value {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  white-space: nowrap;
+}
+
+/* Brand zone: real app mark + wordmark, first in the header. */
+.net-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+  padding-right: var(--sp-6);
+  border-right: 1px solid var(--line-strong);
+}
+
+.net-brand-mark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-popover);
+}
+
+.net-brand-name {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+/* Fixed minimums so 1 Hz value changes cannot shift neighbouring stats. */
+.net-stat-speed .net-stat-value,
+.net-stat-peak .net-stat-value {
+  min-width: 78px;
+}
+
+.net-stat-active .net-stat-value {
+  min-width: 20px;
+}
+
+.net-stat-connections .net-stat-value {
+  min-width: 28px;
+}
+
+.net-stat-downloaded .net-stat-value {
+  min-width: 60px;
+}
+
+@media (max-width: 1159px) {
+  .net-stat {
+    padding: 0 var(--sp-4);
+  }
+
+  .net-stat-downloaded {
+    display: none;
+  }
+
+  .net-brand-name {
+    display: none;
+  }
+}
+
+@media (max-width: 859px) {
+  .net-stat-connections {
+    display: none;
+  }
+}
+
+/* Below the 900px minimum window the mark drops last of all. */
+@media (max-width: 759px) {
+  .net-brand {
+    display: none;
+  }
+}
+
 .toolbar {
   grid-area: toolbar;
   position: relative;
@@ -376,6 +578,70 @@
   line-height: 12px;
   letter-spacing: 0.02em;
   white-space: nowrap;
+}
+
+/* Pagination controls (in the status bar) */
+.status-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.pager-btn {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: var(--r-control);
+  color: var(--text-2);
+}
+
+.pager-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text-1);
+}
+
+.pager-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.pager-btn:disabled {
+  color: var(--text-4);
+}
+
+.pager-btn:focus-visible,
+.pager-size:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.pager-label {
+  min-width: 84px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.pager-range {
+  color: var(--text-4);
+  font-size: 10px;
+  line-height: 12px;
+}
+
+.pager-size {
+  height: 18px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 12px;
 }
 
 /* Content */

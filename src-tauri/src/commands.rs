@@ -93,7 +93,7 @@ pub async fn resume_download(
     preallocate(&PathBuf::from(&record.save_path), record.total_bytes).await?;
 
     let updated = engine
-        .mutate(&id, |rec| {
+        .mutate_persist(&id, |rec| {
             rec.status = DownloadStatus::Downloading;
             rec.error = None;
             rec.speed_bytes_per_sec = 0;
@@ -119,7 +119,7 @@ pub async fn pause_download(
         await_session_stop(&engine, &id, 40).await;
     }
     let updated = engine
-        .mutate(&id, |rec| {
+        .mutate_persist(&id, |rec| {
             if rec.status != DownloadStatus::Completed {
                 rec.status = DownloadStatus::Paused;
             }
@@ -153,7 +153,7 @@ pub async fn cancel_download(
         control.pause.store(true, Ordering::SeqCst);
     }
     let updated = engine
-        .mutate(&id, |rec| {
+        .mutate_persist(&id, |rec| {
             rec.status = DownloadStatus::Paused;
             rec.speed_bytes_per_sec = 0;
             rec.eta_seconds = None;
@@ -368,6 +368,7 @@ fn spawn_session(engine: Engine, record: DownloadRecord) {
             if ticks % LOCK_INTERVAL_TICKS == 0 {
                 if let Some(rec) = &updated {
                     engine.persist_lock(rec).await;
+                    engine.persist_record(rec).await;
                 }
             }
 
@@ -413,6 +414,7 @@ fn spawn_session(engine: Engine, record: DownloadRecord) {
             } else {
                 engine.persist_lock(rec).await;
             }
+            engine.upsert(rec.clone()).await;
             engine.emit(rec);
         }
 

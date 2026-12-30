@@ -12,6 +12,7 @@ import AddDialog from "./components/AddDialog";
 import ContextMenu, { type ContextAction } from "./components/ContextMenu";
 import DetailPane from "./components/DetailPane";
 import DownloadRow from "./components/DownloadRow";
+import NetworkHeader from "./components/NetworkHeader";
 import RemoveDialog from "./components/RemoveDialog";
 import StatusBar from "./components/StatusBar";
 import TableHeader from "./components/TableHeader";
@@ -132,6 +133,11 @@ export default function App() {
   const [inspectorKeyboard, setInspectorKeyboard] = useState(false);
 
   const [search, setSearch] = useState("");
+  const [pageSize, setPageSize] = usePersistentState<number>(
+    "goget.pageSize",
+    50,
+  );
+  const [rawPage, setRawPage] = useState(1);
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [anchorId, setAnchorId] = useState<string | null>(null);
@@ -149,7 +155,6 @@ export default function App() {
   const [flashIds, setFlashIds] = useState<Set<string>>(() => new Set());
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  const [scrollTop, setScrollTop] = useState(0);
 
   const tableRef = useRef<HTMLTableElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -209,6 +214,18 @@ export default function App() {
     return sortRecords(filtered, sortKey, sortDir);
   }, [engine.records, category, search, sortKey, sortDir]);
 
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
+  const page = Math.min(rawPage, pageCount);
+  const pageStart = (page - 1) * pageSize;
+  const pageRows = useMemo(
+    () => visible.slice(pageStart, pageStart + pageSize),
+    [visible, pageStart, pageSize],
+  );
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [page, pageSize]);
+
   const visibleKey = visible.map((record) => record.id).join("\n");
 
   useEffect(() => {
@@ -257,22 +274,12 @@ export default function App() {
         optional: columnsHidden
           ? { host: false, added: false, completed: false }
           : optionalColumns,
+        chunks: !columnsHidden,
       }),
     [columnsHidden, optionalColumns],
   );
 
   const rowHeight = ROW_HEIGHTS[density];
-  const virtual = visible.length > 500;
-  const viewportRows =
-    Math.ceil(((scrollRef.current?.clientHeight || window.innerHeight) ?? 800) / rowHeight) +
-    20;
-  const startIndex = virtual
-    ? Math.max(0, Math.floor(scrollTop / rowHeight) - 10)
-    : 0;
-  const endIndex = virtual
-    ? Math.min(visible.length, startIndex + viewportRows)
-    : visible.length;
-  const rows = visible.slice(startIndex, endIndex);
 
   const emptyMode = engine.loading
     ? "loading"
@@ -306,13 +313,36 @@ export default function App() {
     }, 0);
   }, []);
 
+  const changeSearch = useCallback(
+    (next: string) => {
+      setSearch(next);
+      setRawPage(1);
+    },
+    [],
+  );
+
   const changeCategory = useCallback(
     (next: Category) => {
       setCategory(next);
-      setScrollTop(0);
+      setRawPage(1);
       if (scrollRef.current) scrollRef.current.scrollTop = 0;
     },
     [setCategory],
+  );
+
+  const goToPage = useCallback(
+    (next: number) => {
+      setRawPage(Math.min(Math.max(next, 1), pageCount));
+    },
+    [pageCount],
+  );
+
+  const changePageSize = useCallback(
+    (next: number) => {
+      setPageSize(next);
+      setRawPage(1);
+    },
+    [setPageSize],
   );
 
   const openDetailFromKeyboard = useCallback(() => {
@@ -578,6 +608,8 @@ export default function App() {
     (index: number, extend: boolean) => {
       const record = visible[index];
       if (!record) return;
+      const targetPage = Math.floor(index / pageSize) + 1;
+      if (targetPage !== page) setRawPage(targetPage);
       setFocusId(record.id);
       if (extend) {
         const anchor =
@@ -595,7 +627,7 @@ export default function App() {
           ?.scrollIntoView({ block: "nearest" });
       });
     },
-    [visible, anchorId, focusId],
+    [visible, anchorId, focusId, pageSize, page],
   );
 
   const selectAllVisible = useCallback(() => {
@@ -928,7 +960,7 @@ export default function App() {
         !contextMenu
       ) {
         if (detailOpen) closeDetail();
-        else if (search) setSearch("");
+        else if (search) changeSearch("");
         else if (selection.size > 0) setSelection(new Set());
       }
     };
@@ -948,6 +980,7 @@ export default function App() {
     aboutOpen,
     contextMenu,
     search,
+    changeSearch,
     selection.size,
   ]);
 
@@ -1032,9 +1065,16 @@ export default function App() {
 
   return (
     <>
+      <NetworkHeader
+        records={engine.records}
+        speedHistory={engine.speedHistory}
+        tick={tick}
+        active={hasRunning}
+      />
+
       <Toolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={changeSearch}
         searchRef={searchRef}
         onAdd={() => openAdd()}
         addButtonRef={addButtonRef}
@@ -1120,7 +1160,7 @@ export default function App() {
                       type="button"
                       className="link-button empty-action"
                       onClick={() => {
-                        setSearch("");
+                        changeSearch("");
                         changeCategory("all");
                       }}
                     >
@@ -1130,15 +1170,7 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div
-                ref={scrollRef}
-                className="table-scroll"
-                onScroll={
-                  virtual
-                    ? (event) => setScrollTop(event.currentTarget.scrollTop)
-                    : undefined
-                }
-              >
+              <div ref={scrollRef} className="table-scroll">
                 <table
                   ref={tableRef}
                   className={`queue ${visible.length >= 100 ? "is-large" : ""}`}
@@ -1178,16 +1210,7 @@ export default function App() {
                     }}
                   />
                   <tbody>
-                    {startIndex > 0 && (
-                      <tr
-                        className="spacer-row"
-                        aria-hidden="true"
-                        style={{ height: startIndex * rowHeight }}
-                      >
-                        <td colSpan={columns.length} />
-                      </tr>
-                    )}
-                    {rows.map((record, index) => (
+                    {pageRows.map((record, index) => (
                       <DownloadRow
                         key={record.id}
                         record={record}
@@ -1196,7 +1219,7 @@ export default function App() {
                         focused={focusId === record.id}
                         flash={flashIds.has(record.id)}
                         tick={tick}
-                        rowIndex={startIndex + index}
+                        rowIndex={pageStart + index}
                         onClick={handleRowClick}
                         onDoubleClick={handleRowDoubleClick}
                         onContextMenu={handleRowContextMenu}
@@ -1206,15 +1229,6 @@ export default function App() {
                         onRetry={(id) => void engine.resume(id)}
                       />
                     ))}
-                    {endIndex < visible.length && (
-                      <tr
-                        className="spacer-row"
-                        aria-hidden="true"
-                        style={{ height: (visible.length - endIndex) * rowHeight }}
-                      >
-                        <td colSpan={columns.length} />
-                      </tr>
-                    )}
                     <tr className="tail-row" aria-hidden="true">
                       <td colSpan={columns.length} />
                     </tr>
@@ -1243,6 +1257,12 @@ export default function App() {
         records={engine.records}
         selected={selectedRecords}
         mode={engine.mode}
+        page={page}
+        pageCount={pageCount}
+        pageSize={pageSize}
+        pageTotal={visible.length}
+        onPage={goToPage}
+        onPageSize={changePageSize}
       />
 
       <div className="live-region sr-only" aria-live="polite" aria-atomic="true">

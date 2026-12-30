@@ -387,14 +387,10 @@
   color: var(--text-1);
 }
 
-.spacer-row td,
 .tail-row td {
   padding: 0;
   border: 0;
   background: transparent;
-}
-
-.tail-row td {
   height: 8px;
 }
 
@@ -688,6 +684,57 @@
 
 .node-chip[data-node-state="waiting"] .node-fill {
   display: none;
+}
+
+/* Per-row chunk map column: the node map scaled down to 4px ticks.
+   Each chunk carries a stable hue (--chunk-hue) so individual chunks are
+   distinguishable; failed/retrying keep their semantic token colours. */
+.chunk-ticks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  vertical-align: middle;
+}
+
+.chunk-tick {
+  position: relative;
+  width: 4px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--track);
+}
+
+.chunk-tick-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  background: hsl(var(--chunk-hue, 217) 62% 68%);
+}
+
+:root[data-theme="light"] .chunk-tick-fill {
+  background: hsl(var(--chunk-hue, 217) 60% 34%);
+}
+
+.chunk-tick[data-node-state="paused"] .chunk-tick-fill {
+  background: var(--text-2);
+}
+
+.chunk-tick[data-node-state="retrying"] .chunk-tick-fill {
+  background: var(--warn);
+}
+
+.chunk-tick[data-node-state="failed"] .chunk-tick-fill {
+  background: var(--danger);
+}
+
+.chunk-tick[data-node-state="waiting"] .chunk-tick-fill {
+  display: none;
+}
+
+:root[data-density="compact"] .chunk-tick {
+  height: 12px;
 }
 
 .node-empty {
