@@ -76,6 +76,7 @@
   --ease-linear: linear;
 
   /* Metrics */
+  --nethead-h: 36px;
   --toolbar-h: 40px;
   --header-h: 28px;
   --row-h: 30px;

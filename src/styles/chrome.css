@@ -1,5 +1,155 @@
 /* Shell chrome: toolbar, menus, status bar, banners, toasts, empty states. */
 
+/* Network activity header: topmost webview row, above the toolbar. */
+.net-header {
+  grid-area: nethead;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  height: var(--nethead-h);
+  padding: 0 var(--sp-5);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.net-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+}
+
+.net-live-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--r-dot);
+  background: var(--text-4);
+}
+
+.net-live-dot.is-live {
+  background: var(--accent);
+  animation: net-pulse 2s var(--ease-linear) infinite;
+}
+
+@keyframes net-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.net-title {
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.net-wave {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+/* Themed through CSS: SVG presentation attributes do not resolve var(). */
+.net-wave svg path:nth-of-type(1) {
+  fill: var(--accent);
+  stroke: none;
+}
+
+.net-wave svg path:nth-of-type(2) {
+  fill: none;
+  stroke: var(--accent);
+}
+
+.net-wave svg line {
+  stroke: var(--accent);
+}
+
+.net-stats {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  gap: 0;
+  margin: 0 0 0 auto;
+}
+
+.net-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 var(--sp-5);
+}
+
+.net-stat:first-child {
+  padding-left: 0;
+}
+
+.net-stat + .net-stat {
+  border-left: 1px solid var(--line);
+}
+
+.net-stat:last-child {
+  padding-right: 0;
+}
+
+.net-stat-label {
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.net-stat-value {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  white-space: nowrap;
+}
+
+/* Fixed minimums so 1 Hz value changes cannot shift neighbouring stats. */
+.net-stat-speed .net-stat-value,
+.net-stat-peak .net-stat-value {
+  min-width: 72px;
+}
+
+.net-stat-downloaded .net-stat-value {
+  min-width: 56px;
+}
+
+@media (max-width: 1159px) {
+  .net-stat-downloaded {
+    display: none;
+  }
+}
+
+@media (max-width: 859px) {
+  .net-stat-connections {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .net-live-dot.is-live {
+    animation: none;
+  }
+}
+
 .toolbar {
   grid-area: toolbar;
   position: relative;

@@ -12,6 +12,7 @@ import AddDialog from "./components/AddDialog";
 import ContextMenu, { type ContextAction } from "./components/ContextMenu";
 import DetailPane from "./components/DetailPane";
 import DownloadRow from "./components/DownloadRow";
+import NetworkHeader from "./components/NetworkHeader";
 import RemoveDialog from "./components/RemoveDialog";
 import StatusBar from "./components/StatusBar";
 import TableHeader from "./components/TableHeader";
@@ -1032,6 +1033,13 @@ export default function App() {
 
   return (
     <>
+      <NetworkHeader
+        records={engine.records}
+        speedHistory={engine.speedHistory}
+        tick={tick}
+        active={hasRunning}
+      />
+
       <Toolbar
         search={search}
         onSearchChange={setSearch}

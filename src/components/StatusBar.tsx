@@ -1,4 +1,8 @@
 import { formatBytes, formatSpeedOrDash, plural } from "../lib/format";
+import {
+  RUNNING_STATUSES,
+  activeConnectionsOf,
+} from "../lib/network";
 import type { DownloadRecord } from "../types";
 
 interface StatusBarProps {
@@ -7,11 +11,13 @@ interface StatusBarProps {
   mode: "tauri" | "preview" | null;
 }
 
-const RUNNING = new Set(["downloading", "retrying"]);
-
 export default function StatusBar({ records, selected, mode }: StatusBarProps) {
-  const running = records.filter((record) => RUNNING.has(record.status));
-  const selectedRunning = selected.filter((record) => RUNNING.has(record.status));
+  const running = records.filter((record) =>
+    RUNNING_STATUSES.includes(record.status),
+  );
+  const selectedRunning = selected.filter((record) =>
+    RUNNING_STATUSES.includes(record.status),
+  );
 
   const activeSpeed = running.reduce(
     (sum, record) => sum + record.speedBytesPerSec,
@@ -33,12 +39,10 @@ export default function StatusBar({ records, selected, mode }: StatusBarProps) {
     0,
   );
 
-  const connections = running.reduce((sum, record) => {
-    const activeChunks = record.chunks.filter(
-      (chunk) => chunk.current < chunk.end,
-    ).length;
-    return sum + (record.chunks.length ? activeChunks : record.threads);
-  }, 0);
+  const connections = running.reduce(
+    (sum, record) => sum + activeConnectionsOf(record),
+    0,
+  );
 
   return (
     <footer className="statusbar" aria-label="Status">
