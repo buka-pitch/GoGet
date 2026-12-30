@@ -82,6 +82,22 @@ export function ChevronDownIcon({ size = 12, className }: IconProps) {
   );
 }
 
+export function ChevronLeftIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="m10 4-4 4 4 4" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="m6 4 4 4-4 4" />
+    </svg>
+  );
+}
+
 export function DotsIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...base(size, className)} fill="currentColor" stroke="none">
