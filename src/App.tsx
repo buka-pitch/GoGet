@@ -90,6 +90,10 @@ function sortRecords(
     let diff = 0;
     if (key === "name") diff = a.fileName.localeCompare(b.fileName);
     else if (key === "size") diff = a.totalBytes - b.totalBytes;
+    else if (key === "seeders") diff = (a.seeders ?? -1) - (b.seeders ?? -1);
+    else if (key === "leechers") diff = (a.leechers ?? -1) - (b.leechers ?? -1);
+    else if (key === "availability") diff = (a.availability ?? -1) - (b.availability ?? -1);
+    else if (key === "ratio") diff = (a.totalBytes ? (a.uploadedBytes ?? 0) / a.totalBytes : -1) - (b.totalBytes ? (b.uploadedBytes ?? 0) / b.totalBytes : -1);
     else if (key === "status") diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
     else diff = a.createdAt - b.createdAt;
 
@@ -137,6 +141,8 @@ export default function App() {
     "goget.pageSize",
     50,
   );
+  const [torrentDownCap, setTorrentDownCap] = usePersistentState<number>("goget.torrentDownCap", 0);
+  const [torrentUpCap, setTorrentUpCap] = usePersistentState<number>("goget.torrentUpCap", 0);
   const [rawPage, setRawPage] = useState(1);
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -155,6 +161,7 @@ export default function App() {
   const [flashIds, setFlashIds] = useState<Set<string>>(() => new Set());
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const [torrentDetails, setTorrentDetails] = useState<import("./lib/client").TorrentDetails | null>(null);
 
   const tableRef = useRef<HTMLTableElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -181,6 +188,11 @@ export default function App() {
       if (dir) setDefaultDir(dir);
     });
   }, [engine.client, engine.defaultDir]);
+
+  useEffect(() => {
+    if (!engine.client || engine.mode !== "tauri" || (torrentDownCap === 0 && torrentUpCap === 0)) return;
+    void engine.setGlobalTorrentLimits(torrentDownCap > 0 ? torrentDownCap * 1024 : null, torrentUpCap > 0 ? torrentUpCap * 1024 : null);
+  }, [engine.client, engine.mode, engine.setGlobalTorrentLimits, torrentDownCap, torrentUpCap]);
 
   useEffect(() => {
     setBannerDismissed(false);
@@ -366,6 +378,14 @@ export default function App() {
       setDetailOpen(true);
     }
   }, [detailOpen, closeDetail]);
+
+  const loadTorrentDetails = useCallback((id: string) => {
+    void engine.torrentDetails(id).then(setTorrentDetails).catch((error: unknown) => engine.notify(String(error instanceof Error ? error.message : error)));
+  }, [engine.torrentDetails, engine.notify]);
+
+  const setTorrentFiles = useCallback((id: string, indices: number[]) => {
+    void engine.setTorrentFiles(id, indices).then(() => loadTorrentDetails(id)).catch((error: unknown) => engine.notify(String(error instanceof Error ? error.message : error)));
+  }, [engine.setTorrentFiles, engine.notify, loadTorrentDetails]);
 
   useEffect(() => {
     if (!detailOpen) return;
@@ -805,6 +825,9 @@ export default function App() {
           for (const record of targets) {
             if (record.status === "failed") void engine.resume(record.id);
           }
+          break;
+        case "recheck":
+          void engine.forceRecheck(contextRecord.id).catch((error: unknown) => engine.notify(String(error instanceof Error ? error.message : error)));
           break;
         case "copy-url":
           void copyText(contextRecord.url, "Address");
@@ -1248,6 +1271,10 @@ export default function App() {
               onOpenFile={(id) => void engine.openFile(id)}
               onOpenFolder={(id) => void engine.openFolder(id)}
               onCopy={(text, label) => void copyText(text, label)}
+              torrentDetails={torrentDetails}
+              onLoadTorrentDetails={loadTorrentDetails}
+              onSetTorrentFiles={setTorrentFiles}
+              onOpenTorrentFile={engine.openTorrentFile}
             />
           )}
         </div>
@@ -1255,6 +1282,14 @@ export default function App() {
 
       <StatusBar
         records={engine.records}
+        dhtStatus={engine.dhtStatus}
+        torrentDownCap={torrentDownCap}
+        torrentUpCap={torrentUpCap}
+        onTorrentLimits={(download, upload) => {
+          setTorrentDownCap(download);
+          setTorrentUpCap(upload);
+          void engine.setGlobalTorrentLimits(download > 0 ? download * 1024 : null, upload > 0 ? upload * 1024 : null);
+        }}
         selected={selectedRecords}
         mode={engine.mode}
         page={page}

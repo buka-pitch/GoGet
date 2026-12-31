@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientPromise, type DownloadClient } from "../lib/client";
-import type { DownloadRecord, ProgressPayload } from "../types";
+import type { DhtStatus, DownloadRecord, ProgressPayload } from "../types";
 
 const HISTORY_POINTS = 60;
 
@@ -29,6 +29,7 @@ export function useEngine() {
   const [loading, setLoading] = useState(true);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [dhtStatus, setDhtStatus] = useState<DhtStatus>({ enabled: false, state: "idle", nodes: 0 });
   const clientRef = useRef<DownloadClient | null>(null);
 
   const notify = useCallback((message: string, onRetry?: () => void) => {
@@ -46,6 +47,7 @@ export function useEngine() {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     let frame: number | null = null;
+    let dhtTimer: number | undefined;
     const pending = new Map<string, ProgressPayload>();
     const lastSample = new Map<string, number>();
 
@@ -86,6 +88,9 @@ export function useEngine() {
       if (disposed) return;
       clientRef.current = resolved;
       setClient(resolved);
+      const pollDht = () => { void resolved.dhtStatus().then((status) => { if (!disposed) setDhtStatus(status); }).catch(() => {}); };
+      pollDht();
+      dhtTimer = window.setInterval(pollDht, 3000);
 
       void resolved
         .list()
@@ -113,6 +118,7 @@ export function useEngine() {
     return () => {
       disposed = true;
       unsubscribe?.();
+      if (dhtTimer !== undefined) window.clearInterval(dhtTimer);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
   }, []);
@@ -235,6 +241,34 @@ export function useEngine() {
     }
   }, []);
 
+  const torrentDetails = useCallback(async (id: string) => {
+    const active = clientRef.current;
+    if (!active) throw new Error("Engine not ready yet.");
+    return active.torrentDetails(id);
+  }, []);
+  const setTorrentFiles = useCallback(async (id: string, fileIndices: number[]) => {
+    const active = clientRef.current;
+    if (!active) throw new Error("Engine not ready yet.");
+    await active.setTorrentFiles(id, fileIndices);
+  }, []);
+  const forceRecheck = useCallback(async (id: string) => {
+    const active = clientRef.current;
+    if (!active) return;
+    await active.forceRecheck(id);
+  }, []);
+  const setGlobalTorrentLimits = useCallback(async (downloadBps: number | null, uploadBps: number | null) => {
+    const active = clientRef.current;
+    if (!active) return;
+    try { await active.setGlobalTorrentLimits(downloadBps, uploadBps); }
+    catch (err) { notify(String(err instanceof Error ? err.message : err)); }
+  }, [notify]);
+  const openTorrentFile = useCallback(async (id: string, index: number, reveal: boolean) => {
+    const active = clientRef.current;
+    if (!active) return;
+    try { await active.openTorrentFile(id, index, reveal); }
+    catch (err) { notify(String(err instanceof Error ? err.message : err)); }
+  }, [notify]);
+
   /** Stable Added newest-first. Status never influences position. */
   const ordered = useMemo(() => {
     return Object.values(records).sort((a, b) => {
@@ -246,6 +280,7 @@ export function useEngine() {
   return {
     client,
     mode: client?.mode ?? null,
+    dhtStatus,
     loading,
     records: ordered,
     speedHistory,
@@ -261,6 +296,11 @@ export function useEngine() {
     openFile,
     fileExists,
     defaultDir,
+    torrentDetails,
+    setTorrentFiles,
+    forceRecheck,
+    setGlobalTorrentLimits,
+    openTorrentFile,
     dismissEngineError: () => setEngineError(null),
     dismissNotice: (id: number) => setNotices((prev) => prev.filter((n) => n.id !== id)),
     notify,
@@ -285,6 +325,10 @@ function applyProgress(
       chunks: payload.chunks,
       elapsedSeconds: payload.elapsedSeconds,
       error: payload.error,
+      uploadedBytes: payload.uploadedBytes ?? existing.uploadedBytes,
+      seeders: payload.seeders ?? existing.seeders,
+      leechers: payload.leechers ?? existing.leechers,
+      availability: payload.availability ?? existing.availability,
       completedAt:
         payload.status === "completed"
           ? existing.completedAt ?? Date.now()

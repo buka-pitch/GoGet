@@ -4,10 +4,15 @@ import {
   activeConnectionsOf,
 } from "../lib/network";
 import type { DownloadRecord } from "../types";
+import type { DhtStatus } from "../types";
 import { ChevronLeftIcon, ChevronRightIcon } from "./icons";
 
 interface StatusBarProps {
   records: DownloadRecord[];
+  dhtStatus: DhtStatus;
+  torrentDownCap: number;
+  torrentUpCap: number;
+  onTorrentLimits: (download: number, upload: number) => void;
   selected: DownloadRecord[];
   mode: "tauri" | "preview" | null;
   page: number;
@@ -83,6 +88,10 @@ function Pager({
 
 export default function StatusBar({
   records,
+  dhtStatus,
+  torrentDownCap,
+  torrentUpCap,
+  onTorrentLimits,
   selected,
   mode,
   page,
@@ -128,6 +137,7 @@ export default function StatusBar({
     <footer className="statusbar" aria-label="Status">
       <div className="status-left">
         {mode === "preview" && <span className="demo-chip">Demo data</span>}
+        {dhtStatus.enabled && <span className={`dht-indicator dht-${dhtStatus.state}`} title={`DHT ${dhtStatus.state} · ${dhtStatus.nodes} nodes`}>DHT {dhtStatus.state === "ready" ? `${dhtStatus.nodes} nodes` : dhtStatus.state}</span>}
         {activeSpeed > 0 ? (
           <span className="status-speed tnum">
             ↓ {formatSpeedOrDash(activeSpeed)}
@@ -159,6 +169,12 @@ export default function StatusBar({
         onPage={onPage}
         onPageSize={onPageSize}
       />
+
+      {mode === "tauri" && <div className="torrent-limits" title="Torrent speed limits in KB/s; zero means unlimited">
+        <label>↓ <input aria-label="Global torrent download limit in KB per second" type="number" min="0" value={torrentDownCap} onChange={(event) => onTorrentLimits(Number(event.target.value) || 0, torrentUpCap)} /></label>
+        <label>↑ <input aria-label="Global torrent upload limit in KB per second" type="number" min="0" value={torrentUpCap} onChange={(event) => onTorrentLimits(torrentDownCap, Number(event.target.value) || 0)} /></label>
+        <span>KB/s</span>
+      </div>}
 
       <div className="status-right tnum">
         <span>{plural(connections, "connection")}</span>

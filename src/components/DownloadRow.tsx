@@ -186,12 +186,25 @@ export default function DownloadRow({
             return (
               <td key={column.key} className="cell cell-name">
                 <FileIcon size={14} className="file-glyph" />
+                {record.kind === "torrent" && <span className="torrent-badge" title="BitTorrent download">TORRENT</span>}
                 <span className="file-name" title={record.fileName}>
                   <span className="file-base">{base}</span>
                   {ext && <span className="file-ext">{ext}</span>}
                 </span>
               </td>
             );
+
+          case "seeders":
+            return <td key={column.key} className="cell cell-seeders tnum">{record.kind === "torrent" ? (record.seeders ?? "—") : "—"}</td>;
+
+          case "leechers":
+            return <td key={column.key} className="cell cell-leechers tnum">{record.kind === "torrent" ? (record.leechers ?? "—") : "—"}</td>;
+
+          case "availability":
+            return <td key={column.key} className="cell cell-availability tnum">{record.kind === "torrent" && record.availability != null ? record.availability.toFixed(2) : "—"}</td>;
+
+          case "ratio":
+            return <td key={column.key} className="cell cell-ratio tnum">{record.kind === "torrent" && record.totalBytes > 0 && record.uploadedBytes != null ? (record.uploadedBytes / record.totalBytes).toFixed(2) : "—"}</td>;
 
           case "host":
             return (

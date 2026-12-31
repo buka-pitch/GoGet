@@ -104,7 +104,7 @@ impl Storage {
             );",
         )
         .map_err(|e| format!("Cannot create schema: {e}"))?;
-        for (column, declaration) in [("kind", "TEXT"), ("info_hash", "TEXT"), ("seeders", "INTEGER"), ("leechers", "INTEGER"), ("availability", "REAL")] {
+        for (column, declaration) in [("kind", "TEXT"), ("info_hash", "TEXT"), ("seeders", "INTEGER"), ("leechers", "INTEGER"), ("availability", "REAL"), ("uploaded_bytes", "INTEGER NOT NULL DEFAULT 0")] {
             let mut stmt = conn.prepare("PRAGMA table_info(downloads)").map_err(|e| e.to_string())?;
             let names = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?;
             let present = names.filter_map(Result::ok).any(|name| name == column);
@@ -126,7 +126,7 @@ impl Storage {
                 "SELECT id, url, save_path, file_name, host, total_bytes, downloaded_bytes,
                         status, threads, supports_ranges, content_type, created_at,
                         completed_at, elapsed_seconds, attempts, error, kind, info_hash,
-                        seeders, leechers, availability
+                        seeders, leechers, availability, uploaded_bytes
                  FROM downloads",
             )
             .map_err(|e| format!("Cannot read downloads: {e}"))?;
@@ -140,6 +140,7 @@ impl Storage {
                     host: row.get(4)?,
                     total_bytes: row.get::<_, i64>(5)?.max(0) as u64,
                     downloaded_bytes: row.get::<_, i64>(6)?.max(0) as u64,
+                    uploaded_bytes: row.get::<_, i64>(21)?.max(0) as u64,
                     status: status_from_text(&row.get::<_, String>(7)?)
                         .unwrap_or(DownloadStatus::Paused),
                     threads: row.get::<_, i64>(8)?.max(1) as usize,
@@ -210,8 +211,8 @@ impl Storage {
             "INSERT INTO downloads (id, url, save_path, file_name, host, total_bytes,
                                     downloaded_bytes, status, threads, supports_ranges,
                                     content_type, created_at, completed_at, elapsed_seconds,
-                                    attempts, error, kind, info_hash, seeders, leechers, availability)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                                    attempts, error, kind, info_hash, seeders, leechers, availability, uploaded_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
                 save_path = excluded.save_path,
@@ -228,7 +229,8 @@ impl Storage {
                 elapsed_seconds = excluded.elapsed_seconds,
                 attempts = excluded.attempts,
                 error = excluded.error, kind = excluded.kind, info_hash = excluded.info_hash,
-                seeders = excluded.seeders, leechers = excluded.leechers, availability = excluded.availability",
+                seeders = excluded.seeders, leechers = excluded.leechers, availability = excluded.availability,
+                uploaded_bytes = excluded.uploaded_bytes",
             params![
                 record.id,
                 record.url,
@@ -251,6 +253,7 @@ impl Storage {
                 record.seeders.map(|v| v as i64),
                 record.leechers.map(|v| v as i64),
                 record.availability,
+                record.uploaded_bytes as i64,
             ],
         )
         .map_err(|e| format!("Cannot write download {}: {e}", record.id))?;
@@ -357,6 +360,7 @@ mod tests {
             host: "example.com".to_string(),
             total_bytes: 1000,
             downloaded_bytes: 400,
+            uploaded_bytes: 0,
             status: DownloadStatus::Downloading,
             threads: 4,
             supports_ranges: true,

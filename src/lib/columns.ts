@@ -9,6 +9,10 @@ export type ColumnKey =
   | "chunks"
   | "speed"
   | "time"
+  | "seeders"
+  | "leechers"
+  | "availability"
+  | "ratio"
   | "added"
   | "completed"
   | "status"
@@ -50,6 +54,10 @@ export function buildColumns(options: ColumnOptions): ColumnDef[] {
   columns.push(
     { key: "speed", label: "Speed", width: 88, align: "right" },
     { key: "time", label: "Time left", width: 68, align: "right" },
+    { key: "seeders", label: "Seeds", width: 60, align: "right", sortable: "seeders" },
+    { key: "leechers", label: "Peers", width: 60, align: "right", sortable: "leechers" },
+    { key: "availability", label: "Avail.", width: 64, align: "right", sortable: "availability" },
+    { key: "ratio", label: "Ratio", width: 60, align: "right", sortable: "ratio" },
   );
 
   if (options.optional.added) {

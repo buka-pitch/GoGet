@@ -166,6 +166,7 @@ pub fn build_record(
         host: probe.host.clone(),
         total_bytes: probe.total_bytes,
         downloaded_bytes: 0,
+        uploaded_bytes: 0,
         status: DownloadStatus::Queued,
         threads,
         supports_ranges: probe.supports_ranges,

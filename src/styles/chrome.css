@@ -550,6 +550,14 @@
   color: var(--text-3);
 }
 
+.torrent-limits { display: flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; font-size: 10px; }
+.torrent-limits label { display: flex; align-items: center; gap: 2px; }
+.torrent-limits input { width: 46px; height: 19px; padding: 1px 3px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface-0); color: var(--text-2); font: inherit; font-variant-numeric: tabular-nums; }
+
+.dht-indicator { color: var(--text-3); white-space: nowrap; font-size: 10px; }
+.dht-ready { color: var(--success); }
+.dht-bootstrapping { color: var(--warning); }
+
 .status-centre {
   flex: 1;
   min-width: 0;

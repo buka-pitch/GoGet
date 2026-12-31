@@ -13,6 +13,8 @@ use tokio::task::JoinSet;
 
 #[cfg(feature = "torrent")]
 use crate::state::DownloadKind;
+#[cfg(feature = "torrent")]
+use crate::torrent::TorrentEngine;
 
 const TICK_MS: u64 = 400;
 const LOCK_INTERVAL_TICKS: u64 = 5;
@@ -53,7 +55,7 @@ pub async fn add_torrent(engine: State<'_, Engine>, source: String, torrent_byte
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let mut record = DownloadRecord { id: id.clone(), kind: DownloadKind::Torrent, info_hash: parsed_hash.clone(), seeders: None, leechers: None, availability: None,
-        url: source_label(&source), save_path: destination.to_string_lossy().to_string(), file_name: "Resolving metadata...".into(), host: "torrent".into(), total_bytes: 0, downloaded_bytes: 0,
+        url: source_label(&source), save_path: destination.to_string_lossy().to_string(), file_name: "Resolving metadata...".into(), host: "torrent".into(), total_bytes: 0, downloaded_bytes: 0, uploaded_bytes: 0,
         status: DownloadStatus::Probing, threads: 1, supports_ranges: false, speed_bytes_per_sec: 0, eta_seconds: None, chunks: Vec::new(), content_type: None, created_at: now, completed_at: None, elapsed_seconds: 0, attempts: 0, error: None };
     engine.upsert(record.clone()).await;
     engine.emit(&record);
@@ -75,7 +77,7 @@ pub async fn add_torrent(engine: State<'_, Engine>, source: String, torrent_byte
             }
             let total = stats.total_bytes;
             let piece_len = 512 * 1024;
-            record.info_hash = Some(hash.clone()); record.file_name = name.clone(); record.total_bytes = total;
+            record.info_hash = Some(hash.clone()); record.file_name = name.clone(); record.total_bytes = total; record.uploaded_bytes = stats.uploaded_bytes;
             record.downloaded_bytes = stats.progress_bytes; record.chunks = crate::torrent::progress_chunks(total, piece_len, stats.progress_bytes);
             record.status = if stats.finished { DownloadStatus::Completed } else { DownloadStatus::Downloading };
             engine.storage.save_torrent_meta(&hash, &name, total)?;
@@ -91,6 +93,108 @@ pub async fn add_torrent(engine: State<'_, Engine>, source: String, torrent_byte
 fn source_label(source: &crate::torrent::TorrentSource) -> String { match source { crate::torrent::TorrentSource::Magnet(uri) => uri.clone(), crate::torrent::TorrentSource::Bytes(_) => "torrent-file".into() } }
 
 #[cfg(feature = "torrent")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DhtStatus { pub enabled: bool, pub state: String, pub nodes: usize }
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn get_dht_status(engine: State<'_, Engine>) -> Result<DhtStatus, String> {
+    let Some(session) = engine.torrent.existing_session() else {
+        return Ok(DhtStatus { enabled: false, state: "idle".into(), nodes: 0 });
+    };
+    let Some(dht) = session.get_dht() else {
+        return Ok(DhtStatus { enabled: false, state: "disabled".into(), nodes: 0 });
+    };
+    let stats = dht.stats();
+    let nodes = stats.routing_table_size + stats.routing_table_size_v6;
+    Ok(DhtStatus { enabled: true, state: if nodes == 0 { "bootstrapping" } else { "ready" }.into(), nodes })
+}
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub fn set_global_torrent_limits(engine: State<'_, Engine>, download_bps: Option<u32>, upload_bps: Option<u32>) {
+    engine.torrent.set_limits(download_bps, upload_bps);
+}
+
+#[cfg(feature = "torrent")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFileDetail { pub index: usize, pub path: String, pub size: u64, pub downloaded: u64, pub selected: bool }
+
+#[cfg(feature = "torrent")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentDetails { pub files: Vec<TorrentFileDetail>, pub trackers: Vec<String>, pub seeders: Option<u32>, pub peers: Option<u32>, pub uploaded_bytes: u64 }
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn get_torrent_details(engine: State<'_, Engine>, id: String) -> Result<TorrentDetails, String> {
+    let record = engine.get(&id).await.ok_or_else(|| "Download not found.".to_string())?;
+    let hash = record.info_hash.as_deref().ok_or_else(|| "Torrent info hash is missing.".to_string())?;
+    let handle = engine.torrent.handle(hash).ok_or_else(|| "Torrent session not found.".to_string())?;
+    let stats = handle.stats();
+    let selected = handle.only_files();
+    let (files, _) = handle.with_metadata(|metadata| {
+        let files = metadata.file_infos.iter().enumerate().map(|(index, file)| TorrentFileDetail {
+            index, path: file.relative_filename.to_string_lossy().to_string(), size: file.len,
+            downloaded: stats.file_progress.get(index).copied().unwrap_or(0),
+            selected: selected.as_ref().map(|items| items.contains(&index)).unwrap_or(true),
+        }).collect();
+        (files, ())
+    }).map_err(|e| format!("Cannot read torrent metadata: {e}"))?;
+    let trackers = url::Url::parse(&record.url).ok().map(|uri| uri.query_pairs().filter(|(key, _)| key == "tr").map(|(_, value)| value.to_string()).collect()).unwrap_or_default();
+    Ok(TorrentDetails { files, trackers, seeders: record.seeders, peers: record.leechers, uploaded_bytes: stats.uploaded_bytes })
+}
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn set_torrent_files(engine: State<'_, Engine>, id: String, file_indices: Vec<usize>) -> Result<(), String> {
+    let record = engine.get(&id).await.ok_or_else(|| "Download not found.".to_string())?;
+    let hash = record.info_hash.as_deref().ok_or_else(|| "Torrent info hash is missing.".to_string())?;
+    let handle = engine.torrent.handle(hash).ok_or_else(|| "Torrent session not found.".to_string())?;
+    let count = handle.with_metadata(|metadata| metadata.file_infos.len()).map_err(|e| format!("Cannot read torrent metadata: {e}"))?;
+    if file_indices.iter().any(|index| *index >= count) { return Err("A selected file index is invalid.".into()); }
+    let session = engine.torrent.session().await?;
+    session.update_only_files(&handle, &file_indices.into_iter().collect()).await.map_err(|e| format!("Cannot update selected files: {e:#}"))
+}
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn force_recheck_torrent(engine: State<'_, Engine>, id: String) -> Result<(), String> {
+    let record = engine.get(&id).await.ok_or_else(|| "Download not found.".to_string())?;
+    let hash = record.info_hash.as_deref().ok_or_else(|| "Torrent info hash is missing.".to_string())?;
+    let handle = engine.torrent.handle(hash).ok_or_else(|| "Torrent session not found.".to_string())?;
+    let bytes = handle.with_metadata(|metadata| metadata.torrent_bytes.to_vec()).map_err(|e| format!("Cannot read torrent metadata: {e}"))?;
+    let output = handle.output_folder().to_path_buf();
+    engine.torrent.remove(hash, false).await?;
+    let (handle, _) = engine.torrent.add(crate::torrent::TorrentSource::Bytes(bytes), &output).await?;
+    let updated = engine.mutate_persist(&id, |r| { r.downloaded_bytes = 0; r.chunks = crate::torrent::progress_chunks(r.total_bytes, 512 * 1024, 0); r.status = DownloadStatus::Downloading; r.error = None; }).await.ok_or_else(|| "Download not found.".to_string())?;
+    engine.emit(&updated);
+    spawn_torrent_progress(engine.inner().clone(), updated);
+    let _ = handle;
+    Ok(())
+}
+
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn open_torrent_file(engine: State<'_, Engine>, id: String, index: usize, reveal: bool) -> Result<(), String> {
+    let record = engine.get(&id).await.ok_or_else(|| "Download not found.".to_string())?;
+    let hash = record.info_hash.as_deref().ok_or_else(|| "Torrent info hash is missing.".to_string())?;
+    let handle = engine.torrent.handle(hash).ok_or_else(|| "Torrent session not found.".to_string())?;
+    let (root, relative) = handle.with_metadata(|metadata| {
+        let file = metadata.file_infos.get(index).ok_or_else(|| "Torrent file index is invalid.".to_string())?;
+        if file.relative_filename.is_absolute() || file.relative_filename.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
+            return Err("Torrent file path is unsafe.".to_string());
+        }
+        Ok((handle.output_folder().to_path_buf(), file.relative_filename.clone()))
+    }).map_err(|e| format!("Cannot read torrent metadata: {e}"))??;
+    let path = root.join(relative);
+    if reveal { opener::reveal(path).map_err(|e| format!("Could not reveal torrent file: {e}")) }
+    else { opener::open(path).map_err(|e| format!("Could not open torrent file: {e}")) }
+}
+
+#[cfg(feature = "torrent")]
 fn spawn_torrent_progress(engine: Engine, record: DownloadRecord) {
     tauri::async_runtime::spawn(async move {
         let Some(hash) = record.info_hash.clone() else { return; };
@@ -103,7 +207,9 @@ fn spawn_torrent_progress(engine: Engine, record: DownloadRecord) {
             last = stats.progress_bytes; last_at = now;
             let chunks = crate::torrent::progress_chunks(stats.total_bytes, 512 * 1024, stats.progress_bytes);
             let status = if stats.finished { DownloadStatus::Completed } else { match stats.state.to_string().as_str() { "paused" => DownloadStatus::Paused, "error" => DownloadStatus::Failed, _ => DownloadStatus::Downloading } };
-            let updated = engine.mutate_persist(&record.id, |r| { r.total_bytes=stats.total_bytes; r.downloaded_bytes=stats.progress_bytes; r.chunks=chunks; r.speed_bytes_per_sec=speed; r.eta_seconds=if speed > 0 { Some(stats.total_bytes.saturating_sub(stats.progress_bytes)/speed) } else { None }; r.status=status.clone(); if status == DownloadStatus::Failed { r.error=stats.error.clone().or(Some("Torrent engine failed.".into())); } if status == DownloadStatus::Completed { r.completed_at=Some(now_ms()); } }).await;
+            if status == DownloadStatus::Completed { let _ = engine.torrent.pause(&hash).await; }
+            let peer_counts = stats.live.as_ref().map(|live| (live.snapshot.peer_stats.live_seeders, live.snapshot.peer_stats.live.saturating_sub(live.snapshot.peer_stats.live_seeders)));
+            let updated = engine.mutate_persist(&record.id, |r| { r.total_bytes=stats.total_bytes; r.downloaded_bytes=stats.progress_bytes; r.uploaded_bytes=stats.uploaded_bytes; r.chunks=chunks.clone(); r.speed_bytes_per_sec=speed; r.eta_seconds=if speed > 0 { Some(stats.total_bytes.saturating_sub(stats.progress_bytes)/speed) } else { None }; r.status=status.clone(); if let Some((seeders, peers)) = peer_counts { r.seeders=Some(seeders); r.leechers=Some(peers); } if status == DownloadStatus::Failed { r.error=stats.error.clone().or(Some("Torrent engine failed.".into())); } if status == DownloadStatus::Completed { r.completed_at=Some(now_ms()); } }).await;
             if let Some(r) = updated { engine.emit(&r); if matches!(r.status, DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Paused) { break; } } else { break; }
         }
     });

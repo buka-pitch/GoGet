@@ -175,6 +175,8 @@ pub struct DownloadRecord {
     pub host: String,
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub uploaded_bytes: u64,
     pub status: DownloadStatus,
     pub threads: usize,
     pub supports_ranges: bool,
@@ -205,6 +207,8 @@ pub struct ProgressPayload {
     pub download_id: String,
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uploaded_bytes: Option<u64>,
     pub speed_bytes_per_sec: u64,
     pub percentage: f64,
     pub status: DownloadStatus,
@@ -549,6 +553,7 @@ impl Engine {
             download_id: record.id.clone(),
             total_bytes: record.total_bytes,
             downloaded_bytes: record.downloaded_bytes,
+            uploaded_bytes: Some(record.uploaded_bytes),
             speed_bytes_per_sec: record.speed_bytes_per_sec,
             percentage: record.progress(),
             status: record.status.clone(),

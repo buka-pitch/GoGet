@@ -1,6 +1,7 @@
-import type { DownloadRecord, EngineStats, ProbeInfo, ProgressPayload } from "../types";
+import type { DownloadRecord, DhtStatus, EngineStats, ProbeInfo, ProgressPayload } from "../types";
 
 export type ProgressListener = (payload: ProgressPayload) => void;
+export interface TorrentDetails { files: Array<{ index: number; path: string; size: number; downloaded: number; selected: boolean }>; trackers: string[]; seeders: number | null; peers: number | null; uploadedBytes: number; }
 
 export interface DownloadClient {
   readonly mode: "tauri" | "preview";
@@ -17,6 +18,12 @@ export interface DownloadClient {
   fileExists(id: string): Promise<boolean>;
   defaultDir(): Promise<string>;
   stats(): Promise<EngineStats>;
+  dhtStatus(): Promise<DhtStatus>;
+  setGlobalTorrentLimits(downloadBps: number | null, uploadBps: number | null): Promise<void>;
+  torrentDetails(id: string): Promise<TorrentDetails>;
+  setTorrentFiles(id: string, fileIndices: number[]): Promise<void>;
+  forceRecheck(id: string): Promise<void>;
+  openTorrentFile(id: string, index: number, reveal: boolean): Promise<void>;
   subscribe(listener: ProgressListener): () => void;
 }
 
@@ -47,6 +54,12 @@ async function tauriClient(): Promise<DownloadClient> {
     fileExists: (id) => invoke<boolean>("download_file_exists", { id }),
     defaultDir: () => invoke<string>("default_download_dir"),
     stats: () => invoke<EngineStats>("get_engine_stats"),
+    dhtStatus: () => invoke<DhtStatus>("get_dht_status"),
+    setGlobalTorrentLimits: (downloadBps, uploadBps) => invoke<void>("set_global_torrent_limits", { downloadBps, uploadBps }),
+    torrentDetails: (id) => invoke<TorrentDetails>("get_torrent_details", { id }),
+    setTorrentFiles: (id, fileIndices) => invoke<void>("set_torrent_files", { id, fileIndices }),
+    forceRecheck: (id) => invoke<void>("force_recheck_torrent", { id }),
+    openTorrentFile: (id, index, reveal) => invoke<void>("open_torrent_file", { id, index, reveal }),
     subscribe: (listener) => {
       let unlisten: (() => void) | undefined;
       let disposed = false;

@@ -13,10 +13,20 @@ pub(crate) struct LibrqbitEngine {
     output: std::path::PathBuf,
     session: tokio::sync::OnceCell<std::sync::Arc<librqbit::Session>>,
     handles: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<librqbit::ManagedTorrent>>>,
+    limits: std::sync::Mutex<(Option<std::num::NonZeroU32>, Option<std::num::NonZeroU32>)>,
 }
 
 #[cfg(feature = "torrent")]
 impl LibrqbitEngine {
+    pub(crate) fn existing_session(&self) -> Option<std::sync::Arc<librqbit::Session>> { self.session.get().cloned() }
+    pub(crate) fn set_limits(&self, download_bps: Option<u32>, upload_bps: Option<u32>) {
+        let limits = (download_bps.and_then(std::num::NonZeroU32::new), upload_bps.and_then(std::num::NonZeroU32::new));
+        *self.limits.lock().unwrap() = limits;
+        if let Some(session) = self.existing_session() {
+            session.ratelimits.set_download_bps(limits.0);
+            session.ratelimits.set_upload_bps(limits.1);
+        }
+    }
     pub(crate) async fn restore_handles(&self) -> Result<(), String> {
         let session = self.session().await?;
         let restored = session.with_torrents(|items| items.map(|(_, handle)| (handle.info_hash().as_string(), handle.clone())).collect::<Vec<_>>());
@@ -26,7 +36,7 @@ impl LibrqbitEngine {
     }
 
     pub(crate) fn new(output: std::path::PathBuf) -> Self {
-        Self { output, session: tokio::sync::OnceCell::new(), handles: std::sync::Mutex::new(std::collections::HashMap::new()) }
+        Self { output, session: tokio::sync::OnceCell::new(), handles: std::sync::Mutex::new(std::collections::HashMap::new()), limits: std::sync::Mutex::new((None, None)) }
     }
 }
 
@@ -37,6 +47,8 @@ impl TorrentEngine for LibrqbitEngine {
             self.session.get_or_try_init(|| async {
                 std::fs::create_dir_all(&self.output).map_err(|e| format!("Cannot create torrent session directory: {e}"))?;
                 let mut options = librqbit::SessionOptions::default();
+                let limits = *self.limits.lock().unwrap();
+                options.ratelimits = librqbit::limits::LimitsConfig { download_bps: limits.0, upload_bps: limits.1 };
                 options.persistence = Some(librqbit::SessionPersistenceConfig::Json { folder: Some(self.output.join("session")) });
                 librqbit::Session::new_with_opts(self.output.clone(), options).await.map_err(|e| format!("Cannot start torrent session: {e}"))
             }).await.cloned()

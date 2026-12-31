@@ -21,6 +21,10 @@ export interface DownloadRecord {
   seeders?: number | null;
   leechers?: number | null;
   availability?: number | null;
+  uploadedBytes?: number | null;
+  verified?: boolean;
+  sequential?: boolean;
+  seedingEnabled?: boolean;
   url: string;
   savePath: string;
   fileName: string;
@@ -57,6 +61,7 @@ export interface ProgressPayload {
   seeders?: number | null;
   leechers?: number | null;
   availability?: number | null;
+  uploadedBytes?: number | null;
 }
 
 export interface ProbeInfo {
@@ -81,6 +86,8 @@ export interface EngineStats {
   totalSpeedBytesPerSec: number;
 }
 
+export interface DhtStatus { enabled: boolean; state: "idle" | "disabled" | "bootstrapping" | "ready"; nodes: number; }
+
 export const ACTIVE_STATUSES: DownloadStatus[] = [
   "queued",
   "probing",
@@ -99,7 +106,7 @@ export const UNFINISHED_STATUSES: DownloadStatus[] = [
 ];
 
 export type Category = "all" | "unfinished" | "finished" | "failed";
-export type SortKey = "added" | "name" | "size" | "status";
+export type SortKey = "added" | "name" | "size" | "status" | "seeders" | "leechers" | "availability" | "ratio";
 export type Density = "default" | "compact" | "comfortable";
 export type Appearance = "system" | "dark" | "light";
 export type OptionalColumn = "host" | "added" | "completed";
@@ -116,4 +123,8 @@ export const SORT_LABELS: Record<SortKey, string> = {
   name: "Name",
   size: "Size",
   status: "Status",
+  seeders: "Seeds",
+  leechers: "Peers",
+  availability: "Availability",
+  ratio: "Ratio",
 };

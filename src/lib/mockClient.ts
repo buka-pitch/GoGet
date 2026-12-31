@@ -563,6 +563,13 @@ class MockEngine implements DownloadClient {
     };
   }
 
+  async dhtStatus() { return { enabled: false, state: "idle" as const, nodes: 0 }; }
+  async setGlobalTorrentLimits() {}
+  async torrentDetails() { return { files: [], trackers: [], seeders: null, peers: null, uploadedBytes: 0 }; }
+  async setTorrentFiles() {}
+  async forceRecheck() { throw new Error("Torrent re-check requires the desktop torrent engine."); }
+  async openTorrentFile() {}
+
   subscribe(listener: ProgressListener): () => void {
     this.listeners.add(listener);
     return () => {

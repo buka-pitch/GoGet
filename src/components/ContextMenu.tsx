@@ -7,6 +7,7 @@ export type ContextAction =
   | "pause"
   | "resume"
   | "retry"
+  | "recheck"
   | "copy-url"
   | "copy-path"
   | "details"
@@ -139,6 +140,7 @@ export default function ContextMenu({
       run: () => onAction("retry"),
     },
     { key: "sep-2", separator: true },
+    ...(record.kind === "torrent" ? [{ key: "recheck", label: "Force re-check", run: () => onAction("recheck") } as const] : []),
     {
       key: "copy-url",
       label: "Copy download address",

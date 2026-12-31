@@ -319,6 +319,18 @@ pub fn run() {
             commands::start_download,
             #[cfg(feature = "torrent")]
             commands::add_torrent,
+            #[cfg(feature = "torrent")]
+            commands::get_dht_status,
+            #[cfg(feature = "torrent")]
+            commands::set_global_torrent_limits,
+            #[cfg(feature = "torrent")]
+            commands::get_torrent_details,
+            #[cfg(feature = "torrent")]
+            commands::set_torrent_files,
+            #[cfg(feature = "torrent")]
+            commands::force_recheck_torrent,
+            #[cfg(feature = "torrent")]
+            commands::open_torrent_file,
             commands::resume_download,
             commands::pause_download,
             commands::cancel_download,

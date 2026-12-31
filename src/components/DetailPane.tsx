@@ -7,6 +7,7 @@ import {
   shortPath,
 } from "../lib/format";
 import type { Chunk, DownloadRecord } from "../types";
+import type { TorrentDetails } from "../lib/client";
 import ChunkNodeMap, { buildChunkNodes } from "./ChunkNodeMap";
 import Sparkline from "./Sparkline";
 import { CloseIcon, CopyIcon, FolderIcon } from "./icons";
@@ -20,6 +21,10 @@ interface DetailPaneProps {
   onOpenFile: (id: string) => void;
   onOpenFolder: (id: string) => void;
   onCopy: (text: string, label: string) => void;
+  torrentDetails?: TorrentDetails | null;
+  onLoadTorrentDetails?: (id: string) => void;
+  onSetTorrentFiles?: (id: string, indices: number[]) => void;
+  onOpenTorrentFile?: (id: string, index: number, reveal: boolean) => void;
 }
 
 const RUNNING = new Set(["downloading", "retrying"]);
@@ -61,6 +66,10 @@ export default function DetailPane({
   onOpenFile,
   onOpenFolder,
   onCopy,
+  torrentDetails,
+  onLoadTorrentDetails,
+  onSetTorrentFiles,
+  onOpenTorrentFile,
 }: DetailPaneProps) {
   const single = selected.length === 1 ? selected[0] : null;
   const running = single ? RUNNING.has(single.status) : false;
@@ -71,6 +80,10 @@ export default function DetailPane({
   useEffect(() => {
     if (autoFocusClose) closeButton.current?.focus();
   }, [autoFocusClose]);
+
+  useEffect(() => {
+    if (single?.kind === "torrent") onLoadTorrentDetails?.(single.id);
+  }, [single?.id, single?.kind, onLoadTorrentDetails]);
 
   useEffect(() => {
     if (!running) return;
@@ -173,7 +186,7 @@ export default function DetailPane({
     >
       <div className="detail-head">
         <span className="detail-title" title={single.fileName}>
-          {single.fileName}
+          {single.kind === "torrent" && <span className="torrent-badge detail-torrent-badge">TORRENT</span>} {single.fileName}
         </span>
         <button
           ref={closeButton}
@@ -217,6 +230,13 @@ export default function DetailPane({
             }
           />
           <Field label="Retries" value={`${single.attempts} / 8`} />
+          {single.kind === "torrent" && <>
+            <Field label="Seeds" value={single.seeders == null ? "—" : String(single.seeders)} />
+            <Field label="Peers" value={single.leechers == null ? "—" : String(single.leechers)} />
+            <Field label="Availability" value={single.availability == null ? "—" : single.availability.toFixed(2)} />
+            <Field label="Ratio" value={single.totalBytes > 0 && single.uploadedBytes != null ? (single.uploadedBytes / single.totalBytes).toFixed(2) : "—"} />
+            <Field label="Integrity" value={single.verified || single.status === "completed" ? "Verified" : "Checking"} />
+          </>}
           <Field label="Started" value={formatClock(single.createdAt)} />
           <Field label="Completed" value={formatClock(single.completedAt)} />
         </div>
@@ -226,6 +246,24 @@ export default function DetailPane({
             {single.error}
           </div>
         )}
+
+        {single.kind === "torrent" && torrentDetails && <section className="detail-section torrent-files">
+          <div className="detail-label">Torrent files</div>
+          {torrentDetails.files.map((file) => <div className="torrent-file" key={file.index}>
+            <label className="torrent-file-main">
+              <input type="checkbox" checked={file.selected} onChange={(event) => {
+                const next = torrentDetails.files.filter((item) => item.index === file.index ? event.target.checked : item.selected).map((item) => item.index);
+                onSetTorrentFiles?.(single.id, next);
+              }} />
+              <span className="torrent-file-path" title={file.path}>{file.path}</span>
+              <span className="torrent-file-progress tnum">{formatBytesOrDash(file.downloaded)} / {formatBytesOrDash(file.size)}</span>
+            </label>
+            <button type="button" className="detail-link" title="Open file" onClick={() => onOpenTorrentFile?.(single.id, file.index, false)}>Open</button>
+            <button type="button" className="detail-link" title="Reveal in folder" onClick={() => onOpenTorrentFile?.(single.id, file.index, true)}>Reveal</button>
+          </div>)}
+          <div className="detail-label torrent-trackers">Trackers · {torrentDetails.trackers.length}</div>
+          {torrentDetails.trackers.length === 0 ? <div className="detail-note">No trackers announced; DHT may discover peers.</div> : torrentDetails.trackers.map((tracker) => <div className="torrent-tracker" key={tracker}>{tracker}</div>)}
+        </section>}
 
         <section className="detail-section">
           <div className="detail-label">Save to</div>
