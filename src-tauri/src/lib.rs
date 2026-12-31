@@ -8,12 +8,83 @@ pub mod worker;
 
 use state::Engine;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+
+/// Creates the system-tray icon with a control menu. Left-click toggles the
+/// main window; close-to-tray means the app keeps running in the tray.
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = tauri::menu::MenuItem::with_id(app, "tray-show", "Show GoGet", true, None::<&str>)?;
+    let pause_all = tauri::menu::MenuItem::with_id(
+        app,
+        "pause-all",
+        "Pause all",
+        true,
+        None::<&str>,
+    )?;
+    let resume_all = tauri::menu::MenuItem::with_id(
+        app,
+        "resume-all",
+        "Resume all",
+        true,
+        None::<&str>,
+    )?;
+    let quit = tauri::menu::MenuItem::with_id(app, "tray-quit", "Quit GoGet", true, None::<&str>)?;
+    let sep_a = tauri::menu::PredefinedMenuItem::separator(app)?;
+    let sep_b = tauri::menu::PredefinedMenuItem::separator(app)?;
+    let menu = tauri::menu::Menu::with_items(app, &[&show, &sep_a, &pause_all, &resume_all, &sep_b, &quit])?;
+
+    TrayIconBuilder::with_id("goget-tray")
+        .icon(app.default_window_icon().unwrap().clone())
+        .tooltip("GoGet")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            match id {
+                "tray-show" => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+                "tray-quit" => app.exit(0),
+                // Reuse the frontend's existing menu shortcuts for bulk actions.
+                _ => {
+                    let _ = app.emit("goget://menu", id);
+                }
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button, .. } = event {
+                if button == tauri::tray::MouseButton::Left {
+                    let app = tray.app_handle();
+                    if let Some(window) = app.get_webview_window("main") {
+                        if window.is_visible().unwrap_or(false) {
+                            let _ = window.hide();
+                        } else {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(|app| {
             let engine =
                 Engine::new(app.handle().clone()).map_err(Box::<dyn std::error::Error>::from)?;
@@ -48,7 +119,7 @@ pub fn run() {
                 Some("CmdOrCtrl+Shift+V"),
             )?;
             let import_urls =
-                MenuItem::with_id(app, "import", "Import URLs…", false, None::<&str>)?;
+                MenuItem::with_id(app, "import", "Import URLs…", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "exit", "Exit", true, Some("CmdOrCtrl+Q"))?;
             let file_sep = PredefinedMenuItem::separator(app)?;
             let file = Submenu::with_items(
@@ -60,6 +131,20 @@ pub fn run() {
 
             let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
             let resume = MenuItem::with_id(app, "resume", "Resume", true, None::<&str>)?;
+            let pause_all = MenuItem::with_id(
+                app,
+                "pause-all",
+                "Pause all",
+                true,
+                Some("CmdOrCtrl+Shift+P"),
+            )?;
+            let resume_all = MenuItem::with_id(
+                app,
+                "resume-all",
+                "Resume all",
+                true,
+                Some("CmdOrCtrl+Shift+R"),
+            )?;
             let remove = MenuItem::with_id(app, "remove", "Remove", true, None::<&str>)?;
             let open_file = MenuItem::with_id(app, "open-file", "Open file", true, None::<&str>)?;
             let open_folder = MenuItem::with_id(
@@ -99,6 +184,8 @@ pub fn run() {
                 &[
                     &pause,
                     &resume,
+                    &pause_all,
+                    &resume_all,
                     &remove,
                     &dl_sep_a,
                     &open_file,
@@ -307,11 +394,26 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&file, &downloads, &view, &options, &help])?;
 
             app.set_menu(menu)?;
+
+            build_tray(app)?;
+
             Ok(())
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
+            // Handled natively here so close-to-tray cannot swallow it.
+            if id == "exit" {
+                app.exit(0);
+                return;
+            }
             let _ = app.emit("goget://menu", id);
+        })
+        .on_window_event(|window, event| {
+            // Close hides to tray; Exit is only via menu or tray icon.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_downloads,
@@ -341,6 +443,15 @@ pub fn run() {
             commands::open_download_file,
             commands::default_download_dir,
             commands::get_engine_stats,
+            commands::get_settings,
+            commands::set_setting,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::set_http_limit,
+            commands::bridge_status,
+            commands::bridge_token,
+            #[cfg(feature = "torrent")]
+            commands::read_torrent_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GoGet")

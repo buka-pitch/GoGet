@@ -46,6 +46,7 @@ export function useEngine() {
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
+    let unlistenAdded: (() => void) | undefined;
     let frame: number | null = null;
     let dhtTimer: number | undefined;
     const pending = new Map<string, ProgressPayload>();
@@ -113,11 +114,23 @@ export function useEngine() {
         pending.set(payload.downloadId, payload);
         if (frame === null) frame = window.requestAnimationFrame(flush);
       });
+
+      // Records created outside this window (browser-extension handoffs).
+      void import("@tauri-apps/api/event").then(({ listen }) =>
+        listen<DownloadRecord>("download-added", (event) => {
+          if (disposed) return;
+          upsertRef.current(event.payload);
+        }),
+      ).then((fn) => {
+        if (disposed) fn?.();
+        else unlistenAdded = fn;
+      });
     });
 
     return () => {
       disposed = true;
       unsubscribe?.();
+      unlistenAdded?.();
       if (dhtTimer !== undefined) window.clearInterval(dhtTimer);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
@@ -131,6 +144,10 @@ export function useEngine() {
     });
     setSpeedHistory((prev) => (prev[record.id] ? prev : { ...prev, [record.id]: [] }));
   }, []);
+
+  // Lets the mount-time listener upsert records without re-subscribing.
+  const upsertRef = useRef(upsert);
+  upsertRef.current = upsert;
 
   const start = useCallback(
     async (url: string, savePath: string, threads: number) => {
@@ -148,6 +165,17 @@ export function useEngine() {
     if (!active) throw new Error("Engine not ready yet.");
     return active.probe(url);
   }, []);
+
+  const addTorrent = useCallback(
+    async (source: string, savePath: string, torrentBytes?: number[]) => {
+      const active = clientRef.current;
+      if (!active) throw new Error("Engine not ready yet.");
+      const record = await active.addTorrent(source, savePath, torrentBytes);
+      upsert(record);
+      return record;
+    },
+    [upsert],
+  );
 
   const pause = useCallback(
     async (id: string) => {
@@ -246,6 +274,71 @@ export function useEngine() {
     if (!active) throw new Error("Engine not ready yet.");
     return active.torrentDetails(id);
   }, []);
+
+  const getSettings = useCallback(async (): Promise<Record<string, string>> => {
+    const active = clientRef.current;
+    if (!active) return {};
+    try {
+      return await active.getSettings();
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const saveSetting = useCallback(async (key: string, value: string) => {
+    const active = clientRef.current;
+    if (!active) return;
+    await active.setSetting(key, value);
+  }, []);
+
+  const getAutostart = useCallback(async (): Promise<boolean> => {
+    const active = clientRef.current;
+    if (!active) return false;
+    try {
+      return await active.getAutostart();
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const setAutostart = useCallback(async (enable: boolean) => {
+    const active = clientRef.current;
+    if (!active) return;
+    await active.setAutostart(enable);
+  }, []);
+
+  const setHttpLimit = useCallback(async (capBps: number) => {
+    const active = clientRef.current;
+    if (!active) return;
+    await active.setHttpLimit(capBps);
+  }, []);
+
+  const bridgeStatus = useCallback(async (): Promise<boolean> => {
+    const active = clientRef.current;
+    if (!active) return false;
+    try {
+      return await active.bridgeStatus();
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const bridgeToken = useCallback(async (): Promise<string> => {
+    const active = clientRef.current;
+    if (!active) return "";
+    try {
+      return await active.bridgeToken();
+    } catch {
+      return "";
+    }
+  }, []);
+
+  const readTorrentFile = useCallback(async (path: string): Promise<number[]> => {
+    const active = clientRef.current;
+    if (!active) throw new Error("Engine not ready yet.");
+    return active.readTorrentFile(path);
+  }, []);
+
   const setTorrentFiles = useCallback(async (id: string, fileIndices: number[]) => {
     const active = clientRef.current;
     if (!active) throw new Error("Engine not ready yet.");
@@ -288,6 +381,7 @@ export function useEngine() {
     notices,
     start,
     probe,
+    addTorrent,
     pause,
     resume,
     cancel,
@@ -301,6 +395,14 @@ export function useEngine() {
     forceRecheck,
     setGlobalTorrentLimits,
     openTorrentFile,
+    getSettings,
+    saveSetting,
+    getAutostart,
+    setAutostart,
+    setHttpLimit,
+    bridgeStatus,
+    bridgeToken,
+    readTorrentFile,
     dismissEngineError: () => setEngineError(null),
     dismissNotice: (id: number) => setNotices((prev) => prev.filter((n) => n.id !== id)),
     notify,

@@ -558,6 +558,10 @@
 .dht-ready { color: var(--success); }
 .dht-bootstrapping { color: var(--warning); }
 
+.bridge-indicator { color: var(--text-3); white-space: nowrap; font-size: 10px; }
+.bridge-up { color: var(--success); }
+.bridge-down { color: var(--text-3); }
+
 .status-centre {
   flex: 1;
   min-width: 0;

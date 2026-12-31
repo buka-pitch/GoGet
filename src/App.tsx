@@ -12,8 +12,10 @@ import AddDialog from "./components/AddDialog";
 import ContextMenu, { type ContextAction } from "./components/ContextMenu";
 import DetailPane from "./components/DetailPane";
 import DownloadRow from "./components/DownloadRow";
+import ImportDialog from "./components/ImportDialog";
 import NetworkHeader from "./components/NetworkHeader";
 import RemoveDialog from "./components/RemoveDialog";
+import SettingsDialog, { type AppSettings } from "./components/SettingsDialog";
 import StatusBar from "./components/StatusBar";
 import TableHeader from "./components/TableHeader";
 import Toolbar from "./components/Toolbar";
@@ -133,7 +135,10 @@ export default function App() {
   const [optionalColumns, setOptionalColumns] = usePersistentState<
     Record<OptionalColumn, boolean>
   >("goget.columns", DEFAULT_COLUMNS);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = usePersistentState<boolean>(
+    "goget.detailOpen",
+    true,
+  );
   const [inspectorKeyboard, setInspectorKeyboard] = useState(false);
 
   const [search, setSearch] = useState("");
@@ -156,6 +161,20 @@ export default function App() {
   const [removeInitialDelete, setRemoveInitialDelete] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [addInitialUrl, setAddInitialUrl] = useState("");
+  const [addInitialTorrent, setAddInitialTorrent] = useState<{ name: string; bytes: number[] } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autostart, setAutostart] = useState(false);
+  const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>({
+    defaultDir: "",
+    defaultThreads: 16,
+    maxConcurrent: 0,
+    httpCapKbps: 0,
+  });
+  const [bridgeUp, setBridgeUp] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const autoQueuedRef = useRef<Set<string>>(new Set());
   const [aboutOpen, setAboutOpen] = useState(false);
   const [defaultDir, setDefaultDir] = useState("");
   const [flashIds, setFlashIds] = useState<Set<string>>(() => new Set());
@@ -195,6 +214,42 @@ export default function App() {
   }, [engine.client, engine.mode, engine.setGlobalTorrentLimits, torrentDownCap, torrentUpCap]);
 
   useEffect(() => {
+    if (!engine.client || engine.mode !== "tauri") return;
+    void engine.getSettings().then((stored) => {
+      setAppSettings({
+        defaultDir: stored.default_dir ?? "",
+        defaultThreads: Number(stored.default_threads) > 0 ? Number(stored.default_threads) : 16,
+        maxConcurrent: Number(stored.max_concurrent) > 0 ? Number(stored.max_concurrent) : 0,
+        httpCapKbps: Number(stored.http_cap_kbps) > 0 ? Number(stored.http_cap_kbps) : 0,
+      });
+    });
+    void engine.getAutostart().then((enabled) => {
+      setAutostart(enabled);
+      setAutostartError(null);
+    });
+    void engine.bridgeStatus().then(setBridgeUp);
+  }, [engine.client, engine.mode, engine.getSettings, engine.getAutostart, engine.bridgeStatus]);
+
+  const handleToggleAutostart = useCallback(
+    (enable: boolean) => {
+      if (engine.mode !== "tauri") return;
+      setAutostartError(null);
+      void engine
+        .setAutostart(enable)
+        .then(() => setAutostart(enable))
+        .catch((error: unknown) =>
+          setAutostartError(String(error instanceof Error ? error.message : error)),
+        );
+    },
+    [engine],
+  );
+
+  useEffect(() => {
+    if (!engine.client || engine.mode !== "tauri") return;
+    void engine.setHttpLimit(appSettings.httpCapKbps > 0 ? appSettings.httpCapKbps * 1024 : 0);
+  }, [engine.client, engine.mode, engine.setHttpLimit, appSettings.httpCapKbps]);
+
+  useEffect(() => {
     setBannerDismissed(false);
   }, [engine.engineError]);
 
@@ -212,6 +267,34 @@ export default function App() {
     }
     return result;
   }, [engine.records]);
+
+  // Max-simultaneous enforcement: park the newest overflow in "queued" and
+  // auto-resume the oldest parked download whenever a slot frees up.
+  useEffect(() => {
+    const max = appSettings.maxConcurrent;
+    if (!engine.client || max <= 0) return;
+    const active = engine.records
+      .filter((record) => ACTIVE_STATUSES.includes(record.status) && record.status !== "queued")
+      .sort((a, b) => a.createdAt - b.createdAt);
+    if (active.length > max) {
+      for (const record of active.slice(max)) {
+        if (autoQueuedRef.current.has(record.id)) continue;
+        autoQueuedRef.current.add(record.id);
+        void engine.pause(record.id);
+      }
+      return;
+    }
+    const slots = max - active.length;
+    if (slots <= 0) return;
+    const parked = engine.records
+      .filter((record) => record.status === "paused" && autoQueuedRef.current.has(record.id))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(0, slots);
+    for (const record of parked) {
+      autoQueuedRef.current.delete(record.id);
+      void engine.resume(record.id);
+    }
+  }, [engine.client, engine.records, engine.pause, engine.resume, appSettings.maxConcurrent]);
 
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -272,13 +355,6 @@ export default function App() {
     () => (selectedRecords.length > 0 ? selectedRecords : focusedRecord ? [focusedRecord] : []),
     [selectedRecords, focusedRecord],
   );
-
-  useEffect(() => {
-    if (detailOpen && inspectedRecords.length === 0) {
-      setDetailOpen(false);
-      setInspectorKeyboard(false);
-    }
-  }, [detailOpen, inspectedRecords.length]);
 
   const columns = useMemo(
     () =>
@@ -387,25 +463,6 @@ export default function App() {
     void engine.setTorrentFiles(id, indices).then(() => loadTorrentDetails(id)).catch((error: unknown) => engine.notify(String(error instanceof Error ? error.message : error)));
   }, [engine.setTorrentFiles, engine.notify, loadTorrentDetails]);
 
-  useEffect(() => {
-    if (!detailOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (!target || typeof target.closest !== "function") return;
-      if (
-        target.closest(
-          ".detail-pane, .row, .toolbar, .menu, .dialog, .dialog-overlay, .toast, .statusbar",
-        )
-      ) {
-        return;
-      }
-      closeDetail();
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () =>
-      document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [detailOpen, closeDetail]);
-
   const openAddFromClipboard = useCallback(async () => {
     try {
       const text = (await navigator.clipboard.readText()).trim();
@@ -430,6 +487,22 @@ export default function App() {
     }
   }, [engine.mode]);
 
+  const effectiveDefaultDir = appSettings.defaultDir.trim() || defaultDir;
+
+  const handleSaveSettings = useCallback(
+    (next: AppSettings) => {
+      setAppSettings(next);
+      setSettingsOpen(false);
+      if (engine.mode === "tauri") {
+        void engine.saveSetting("default_dir", next.defaultDir);
+        void engine.saveSetting("default_threads", String(next.defaultThreads));
+        void engine.saveSetting("max_concurrent", String(next.maxConcurrent));
+        void engine.saveSetting("http_cap_kbps", String(next.httpCapKbps));
+      }
+    },
+    [engine],
+  );
+
   const handleStart = useCallback(
     async (url: string, savePath: string, threads: number) => {
       const record = await engine.start(url, savePath, threads);
@@ -450,6 +523,91 @@ export default function App() {
     },
     [engine],
   );
+
+  const handleAddTorrent = useCallback(
+    async (source: string, savePath: string, torrentBytes?: number[]) => {
+      const record = await engine.addTorrent(source, savePath, torrentBytes);
+      setFlashIds((prev) => {
+        const next = new Set(prev);
+        next.add(record.id);
+        return next;
+      });
+      window.setTimeout(() => {
+        setFlashIds((prev) => {
+          if (!prev.has(record.id)) return prev;
+          const next = new Set(prev);
+          next.delete(record.id);
+          return next;
+        });
+      }, 200);
+      return record;
+    },
+    [engine],
+  );
+
+  const handleImport = useCallback(
+    async (urls: string[]) => {
+      const dir = effectiveDefaultDir;
+      let added = 0;
+      for (const url of urls) {
+        try {
+          if (url.startsWith("magnet:")) {
+            await handleAddTorrent(url, dir);
+          } else {
+            const info = await engine.probe(url);
+            const name = info.fileName.trim();
+            await handleStart(url, name ? `${dir}/${name}` : dir, appSettings.defaultThreads);
+          }
+          added += 1;
+        } catch (err) {
+          engine.notify(`${url} — ${String(err instanceof Error ? err.message : err)}`);
+        }
+      }
+      if (added > 0) engine.notify(`Imported ${added} download${added === 1 ? "" : "s"}.`);
+    },
+    [engine, effectiveDefaultDir, handleAddTorrent, handleStart, appSettings.defaultThreads],
+  );
+
+  const handleDroppedTorrent = useCallback(
+    async (path: string) => {
+      try {
+        const bytes = await engine.readTorrentFile(path);
+        setAddInitialTorrent({ name: path.split(/[/\\]/).pop() ?? "torrent.torrent", bytes });
+        setAddOpen(true);
+      } catch (err) {
+        engine.notify(String(err instanceof Error ? err.message : err));
+      }
+    },
+    [engine],
+  );
+
+  useEffect(() => {
+    if (engine.mode !== "tauri") return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "enter") setDragging(true);
+          else if (payload.type === "leave" || payload.type === "drop") setDragging(false);
+          if (payload.type !== "drop") return;
+          const torrentPath = payload.paths.find((path) =>
+            path.toLowerCase().endsWith(".torrent"),
+          );
+          if (torrentPath) void handleDroppedTorrent(torrentPath);
+          else if (payload.paths.length > 0) engine.notify("Only .torrent files can be dropped.");
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn?.();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [engine.mode, engine, handleDroppedTorrent]);
 
   const commandTargets = useCallback(() => {
     if (selectedRecords.length > 0) return selectedRecords;
@@ -473,6 +631,21 @@ export default function App() {
     }
   }, [commandTargets, engine]);
 
+  const pauseAll = useCallback(() => {
+    for (const record of engine.records) {
+      if (ACTIVE_STATUSES.includes(record.status)) void engine.pause(record.id);
+    }
+  }, [engine]);
+
+  const resumeAll = useCallback(() => {
+    for (const record of engine.records) {
+      if (record.status === "paused" || record.status === "failed") {
+        autoQueuedRef.current.delete(record.id);
+        void engine.resume(record.id);
+      }
+    }
+  }, [engine]);
+
   const openFileSelected = useCallback(() => {
     const target = commandTargets().find((record) => record.status === "completed");
     if (target) void engine.openFile(target.id);
@@ -493,6 +666,11 @@ export default function App() {
     },
     [engine],
   );
+
+  const handleCopyBridgeToken = useCallback(async () => {
+    const token = await engine.bridgeToken();
+    if (token) await copyText(token, "Pairing token");
+  }, [engine, copyText]);
 
   const copySelected = useCallback(
     (kind: "url" | "path") => {
@@ -862,13 +1040,15 @@ export default function App() {
     (id: string) => {
       if (id === "new") openAdd();
       else if (id === "clipboard") void openAddFromClipboard();
-      else if (id === "import") engine.notify("Importing a URL list is not available yet.");
+      else if (id === "import") setImportOpen(true);
       else if (id === "exit") {
         void import("@tauri-apps/api/window").then(({ getCurrentWindow }) =>
           getCurrentWindow().close(),
         );
       } else if (id === "pause") pauseSelected();
       else if (id === "resume") resumeSelected();
+      else if (id === "pause-all") pauseAll();
+      else if (id === "resume-all") resumeAll();
       else if (id === "remove") removeSelected();
       else if (id === "open-file") openFileSelected();
       else if (id === "open-folder") openFolderSelected();
@@ -895,9 +1075,7 @@ export default function App() {
       } else if (id === "focus-search") focusSearch();
       else if (id === "select-all") selectAllVisible();
       else if (id === "about") setAboutOpen(true);
-      else if (id.startsWith("options:")) {
-        engine.notify("Settings are not available yet.");
-      }
+      else if (id.startsWith("options:")) setSettingsOpen(true);
     },
     [
       openAdd,
@@ -905,6 +1083,8 @@ export default function App() {
       engine,
       pauseSelected,
       resumeSelected,
+      pauseAll,
+      resumeAll,
       removeSelected,
       openFileSelected,
       openFolderSelected,
@@ -1013,6 +1193,22 @@ export default function App() {
   const announceTimer = useRef<number | null>(null);
   const lastAnnouncement = useRef(0);
 
+  // Toast when the browser extension hands a download to GoGet. Records
+  // restored from a previous session are registered silently on first pass.
+  const seenBridgeRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    for (const record of engine.records) {
+      if (!record.viaBridge) continue;
+      if (seenBridgeRef.current === null) {
+        seenBridgeRef.current = new Set(engine.records.map((item) => item.id));
+        return;
+      }
+      if (seenBridgeRef.current.has(record.id)) continue;
+      seenBridgeRef.current.add(record.id);
+      engine.notify(`${record.fileName} is downloading in GoGet — handed off from your browser.`);
+    }
+  }, [engine.records, engine.notify]);
+
   useEffect(() => {
     const messages: string[] = [];
     const present = new Set<string>();
@@ -1075,13 +1271,18 @@ export default function App() {
 
   const addDialog = addOpen ? (
     <AddDialog
-      defaultDir={defaultDir}
+      defaultDir={effectiveDefaultDir}
       initialUrl={addInitialUrl}
+      initialTorrent={addInitialTorrent}
       onProbe={engine.probe}
       onStart={handleStart}
+      onAddTorrent={handleAddTorrent}
       onPause={engine.pause}
       onPickFolder={handlePickFolder}
-      onClose={() => setAddOpen(false)}
+      onClose={() => {
+        setAddOpen(false);
+        setAddInitialTorrent(null);
+      }}
       returnFocus={addButtonRef}
     />
   ) : null;
@@ -1261,7 +1462,7 @@ export default function App() {
             )}
           </div>
 
-          {detailOpen && inspectedRecords.length > 0 && (
+          {detailOpen && (
             <DetailPane
               selected={inspectedRecords}
               history={engine.speedHistory[inspectedRecords[0]?.id ?? ""] ?? []}
@@ -1275,6 +1476,11 @@ export default function App() {
               onLoadTorrentDetails={loadTorrentDetails}
               onSetTorrentFiles={setTorrentFiles}
               onOpenTorrentFile={engine.openTorrentFile}
+              onRecheck={(id) =>
+                void engine.forceRecheck(id).catch((error: unknown) =>
+                  engine.notify(String(error instanceof Error ? error.message : error)),
+                )
+              }
             />
           )}
         </div>
@@ -1298,6 +1504,7 @@ export default function App() {
         pageTotal={visible.length}
         onPage={goToPage}
         onPageSize={changePageSize}
+        bridgeUp={bridgeUp}
       />
 
       <div className="live-region sr-only" aria-live="polite" aria-atomic="true">
@@ -1325,6 +1532,35 @@ export default function App() {
       )}
 
       {addDialog}
+
+      {settingsOpen && (
+        <SettingsDialog
+          settings={appSettings}
+          autostart={autostart}
+          autostartError={autostartError}
+          onToggleAutostart={handleToggleAutostart}
+          bridgeUp={bridgeUp}
+          onCopyBridgeToken={() => void handleCopyBridgeToken()}
+          onPickFolder={handlePickFolder}
+          onCancel={() => setSettingsOpen(false)}
+          onSave={handleSaveSettings}
+          returnFocus={addButtonRef}
+        />
+      )}
+
+      {importOpen && (
+        <ImportDialog
+          onImport={handleImport}
+          onCancel={() => setImportOpen(false)}
+          returnFocus={addButtonRef}
+        />
+      )}
+
+      {dragging && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-hint">Drop .torrent file to add</div>
+        </div>
+      )}
 
       {aboutOpen && (
         <AboutDialog mode={engine.mode} onClose={() => setAboutOpen(false)} />

@@ -23,6 +23,9 @@ const DEFAULT_PORT: u16 = 7497;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Whether the handoff bridge listener came up (bind succeeded).
+pub static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn spawn(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         if let Err(err) = serve(app).await {
@@ -49,7 +52,7 @@ fn token_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("bridge-token"))
 }
 
-fn load_or_create_token(app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) fn load_or_create_token(app: &tauri::AppHandle) -> Result<String, String> {
     let path = token_path(app)?;
     if let Ok(contents) = std::fs::read_to_string(&path) {
         let token = contents.trim().to_string();
@@ -69,6 +72,7 @@ async fn serve(app: tauri::AppHandle) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot bind handoff bridge on {addr}: {e}"))?;
+    LISTENING.store(true, std::sync::atomic::Ordering::SeqCst);
     eprintln!("goget bridge: listening on http://{addr} (token in {})", token_path(&app)?.display());
 
     loop {

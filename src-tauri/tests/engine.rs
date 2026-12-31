@@ -175,6 +175,7 @@ async fn drive_pool(
             control: control.clone(),
             supports_ranges,
             extra_headers: reqwest::header::HeaderMap::new(),
+            limiter: Arc::new(goget_lib::state::BandwidthLimiter::new()),
         };
         tasks.push(tokio::spawn(async move { worker::run(ctx).await }));
     }

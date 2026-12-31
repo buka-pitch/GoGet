@@ -19,6 +19,8 @@ pub struct WorkerContext {
     pub supports_ranges: bool,
     /// Optional headers (e.g. forwarded cookies from the handoff bridge).
     pub extra_headers: reqwest::header::HeaderMap,
+    /// Shared HTTP bandwidth limiter (0 = unlimited).
+    pub limiter: Arc<crate::state::BandwidthLimiter>,
 }
 
 /// One async worker in the pool.
@@ -213,6 +215,7 @@ async fn stream_chunk(
                                 break;
                             }
                             let slice = &bytes[..bytes.len().min(allowed)];
+                            ctx.limiter.acquire(slice.len()).await;
                             if let Err(err) = file.seek(std::io::SeekFrom::Start(pointer)).await {
                                 return Err(format!("Disk seek failed: {err}"));
                             }

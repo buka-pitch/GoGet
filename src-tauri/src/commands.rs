@@ -56,7 +56,7 @@ pub async fn add_torrent(engine: State<'_, Engine>, source: String, torrent_byte
     let now = now_ms();
     let mut record = DownloadRecord { id: id.clone(), kind: DownloadKind::Torrent, info_hash: parsed_hash.clone(), seeders: None, leechers: None, availability: None,
         url: source_label(&source), save_path: destination.to_string_lossy().to_string(), file_name: "Resolving metadata...".into(), host: "torrent".into(), total_bytes: 0, downloaded_bytes: 0, uploaded_bytes: 0,
-        status: DownloadStatus::Probing, threads: 1, supports_ranges: false, speed_bytes_per_sec: 0, eta_seconds: None, chunks: Vec::new(), content_type: None, created_at: now, completed_at: None, elapsed_seconds: 0, attempts: 0, error: None };
+        status: DownloadStatus::Probing, threads: 1, supports_ranges: false, speed_bytes_per_sec: 0, eta_seconds: None, chunks: Vec::new(), content_type: None, created_at: now, completed_at: None, elapsed_seconds: 0, attempts: 0, error: None, via_bridge: false };
     engine.upsert(record.clone()).await;
     engine.emit(&record);
     let input_is_file = matches!(&source, crate::torrent::TorrentSource::Bytes(_));
@@ -205,7 +205,13 @@ fn spawn_torrent_progress(engine: Engine, record: DownloadRecord) {
             let stats = handle.stats(); let now = Instant::now();
             let speed = stats.progress_bytes.saturating_sub(last) / now.duration_since(last_at).as_secs().max(1);
             last = stats.progress_bytes; last_at = now;
-            let chunks = crate::torrent::progress_chunks(stats.total_bytes, 512 * 1024, stats.progress_bytes);
+            let piece_length = handle.with_metadata(|m| m.info.info().piece_length as u64).ok().filter(|pl| *pl > 0);
+            let chunks = match engine.torrent.existing_session().zip(piece_length).and_then(|(session, pl)| {
+                crate::torrent::have_pieces(&session, &hash).map(|(completed, _)| crate::torrent::pieces_to_chunks(stats.total_bytes, pl, &completed))
+            }) {
+                Some(chunks) => chunks,
+                None => crate::torrent::progress_chunks(stats.total_bytes, 512 * 1024, stats.progress_bytes),
+            };
             let status = if stats.finished { DownloadStatus::Completed } else { match stats.state.to_string().as_str() { "paused" => DownloadStatus::Paused, "error" => DownloadStatus::Failed, _ => DownloadStatus::Downloading } };
             if status == DownloadStatus::Completed { let _ = engine.torrent.pause(&hash).await; }
             let peer_counts = stats.live.as_ref().map(|live| (live.snapshot.peer_stats.live_seeders, live.snapshot.peer_stats.live.saturating_sub(live.snapshot.peer_stats.live_seeders)));
@@ -266,9 +272,11 @@ pub(crate) async fn add_from_bridge(
     let save_path = destination.to_string_lossy().to_string();
     let mut record = build_record(&probe, save_path, threads, chunks);
     record.status = DownloadStatus::Downloading;
+    record.via_bridge = true;
     engine.upsert(record.clone()).await;
     engine.persist_lock(&record).await;
     engine.emit(&record);
+    engine.notify_desktop("GoGet — new download", &record.file_name);
 
     spawn_session(engine.clone(), record.clone(), extra_headers);
     Ok(record)
@@ -500,6 +508,77 @@ pub async fn get_engine_stats(engine: State<'_, Engine>) -> Result<serde_json::V
 }
 
 #[tauri::command]
+pub fn get_settings(engine: State<'_, Engine>) -> Result<std::collections::HashMap<String, String>, String> {
+    engine.storage.get_settings()
+}
+
+#[tauri::command]
+pub fn set_setting(engine: State<'_, Engine>, key: String, value: String) -> Result<(), String> {
+    if key.is_empty() || key.len() > 64 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err("Invalid setting key.".into());
+    }
+    if value.len() > 4096 {
+        return Err("Setting value is too long.".into());
+    }
+    engine.storage.set_setting(&key, &value)
+}
+
+/// Caps aggregate HTTP download speed. `cap_bps` of 0 removes the cap.
+#[tauri::command]
+pub fn set_http_limit(engine: State<'_, Engine>, cap_bps: u64) {
+    engine.limiter.set_cap(cap_bps);
+}
+
+/// Whether GoGet launches automatically at login (OS-managed autostart).
+#[tauri::command]
+pub fn get_autostart(app: tauri::AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+/// Enables or disables launch-at-login.
+#[tauri::command]
+pub fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let autostart = app.autolaunch();
+    if enable {
+        autostart.enable().map_err(|e| e.to_string())
+    } else {
+        autostart.disable().map_err(|e| e.to_string())
+    }
+}
+
+/// Reads a .torrent file picked or dropped onto the window so it can be
+/// handed to `add_torrent` as bytes.
+#[cfg(feature = "torrent")]
+#[tauri::command]
+pub async fn read_torrent_file(path: String) -> Result<Vec<u8>, String> {
+    let path = PathBuf::from(path.trim());
+    if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("torrent")) != Some(true) {
+        return Err("Not a .torrent file.".into());
+    }
+    let metadata = tokio::fs::metadata(&path).await.map_err(|e| format!("Cannot read the torrent file: {e}"))?;
+    if metadata.len() > 16 * 1024 * 1024 {
+        return Err("The .torrent file is too large.".into());
+    }
+    tokio::fs::read(&path).await.map_err(|e| format!("Cannot read the torrent file: {e}"))
+}
+
+/// Whether the browser-extension handoff bridge is listening.
+#[tauri::command]
+pub fn bridge_status() -> bool {
+    crate::bridge::LISTENING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The shared secret the browser extension must present. Manual by design:
+/// the bridge is reachable by any local web page, so the token can never be
+/// served over an unauthenticated endpoint.
+#[tauri::command]
+pub fn bridge_token(app: tauri::AppHandle) -> Result<String, String> {
+    crate::bridge::load_or_create_token(&app)
+}
+
+#[tauri::command]
 pub async fn open_download_folder(
     engine: State<'_, Engine>,
     id: String,
@@ -509,7 +588,13 @@ pub async fn open_download_folder(
         .await
         .ok_or_else(|| "Download not found.".to_string())?;
     let path = PathBuf::from(&record.save_path);
-    let target = path.parent().unwrap_or(&path);
+    // Torrent records point save_path at the destination folder itself, HTTP
+    // records at the output file - open whichever the path actually is.
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(&path).to_path_buf()
+    };
     opener::open(target).map_err(|e| format!("Could not open folder: {e}"))
 }
 
@@ -577,6 +662,7 @@ pub(crate) fn spawn_session(
                 control: control.clone(),
                 supports_ranges: record.supports_ranges,
                 extra_headers: extra_headers.clone(),
+                limiter: engine.limiter.clone(),
             };
             tasks.spawn(async move { worker::run(ctx).await });
         }

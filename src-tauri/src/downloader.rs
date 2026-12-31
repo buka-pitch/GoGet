@@ -179,5 +179,6 @@ pub fn build_record(
         elapsed_seconds: 0,
         attempts: 0,
         error: None,
+        via_bridge: false,
     }
 }

@@ -570,6 +570,32 @@ class MockEngine implements DownloadClient {
   async forceRecheck() { throw new Error("Torrent re-check requires the desktop torrent engine."); }
   async openTorrentFile() {}
 
+  async getSettings() {
+    return {};
+  }
+
+  async setSetting() {}
+
+  async getAutostart() {
+    return false;
+  }
+
+  async setAutostart() {}
+
+  async setHttpLimit() {}
+
+  async bridgeStatus() {
+    return false;
+  }
+
+  async bridgeToken() {
+    return "";
+  }
+
+  async readTorrentFile(): Promise<number[]> {
+    throw new Error("Torrent downloads are available in the desktop app.");
+  }
+
   subscribe(listener: ProgressListener): () => void {
     this.listeners.add(listener);
     return () => {

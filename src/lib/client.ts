@@ -24,6 +24,14 @@ export interface DownloadClient {
   setTorrentFiles(id: string, fileIndices: number[]): Promise<void>;
   forceRecheck(id: string): Promise<void>;
   openTorrentFile(id: string, index: number, reveal: boolean): Promise<void>;
+  getSettings(): Promise<Record<string, string>>;
+  setSetting(key: string, value: string): Promise<void>;
+  getAutostart(): Promise<boolean>;
+  setAutostart(enable: boolean): Promise<void>;
+  setHttpLimit(capBps: number): Promise<void>;
+  bridgeStatus(): Promise<boolean>;
+  bridgeToken(): Promise<string>;
+  readTorrentFile(path: string): Promise<number[]>;
   subscribe(listener: ProgressListener): () => void;
 }
 
@@ -60,6 +68,14 @@ async function tauriClient(): Promise<DownloadClient> {
     setTorrentFiles: (id, fileIndices) => invoke<void>("set_torrent_files", { id, fileIndices }),
     forceRecheck: (id) => invoke<void>("force_recheck_torrent", { id }),
     openTorrentFile: (id, index, reveal) => invoke<void>("open_torrent_file", { id, index, reveal }),
+    getSettings: () => invoke<Record<string, string>>("get_settings"),
+    setSetting: (key, value) => invoke<void>("set_setting", { key, value }),
+    getAutostart: () => invoke<boolean>("get_autostart"),
+    setAutostart: (enable) => invoke<void>("set_autostart", { enable }),
+    setHttpLimit: (capBps) => invoke<void>("set_http_limit", { capBps }),
+    bridgeStatus: () => invoke<boolean>("bridge_status"),
+    bridgeToken: () => invoke<string>("bridge_token"),
+    readTorrentFile: (path) => invoke<number[]>("read_torrent_file", { path }),
     subscribe: (listener) => {
       let unlisten: (() => void) | undefined;
       let disposed = false;

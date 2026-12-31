@@ -187,6 +187,7 @@ export default function DownloadRow({
               <td key={column.key} className="cell cell-name">
                 <FileIcon size={14} className="file-glyph" />
                 {record.kind === "torrent" && <span className="torrent-badge" title="BitTorrent download">TORRENT</span>}
+                {record.viaBridge && <span className="bridge-badge" title="Handed off from your browser extension">BROWSER</span>}
                 <span className="file-name" title={record.fileName}>
                   <span className="file-base">{base}</span>
                   {ext && <span className="file-ext">{ext}</span>}

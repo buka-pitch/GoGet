@@ -13,9 +13,14 @@ from clone to merged pull request.
   demo data, so you do not need Rust to work on it.
 - **Engine work** — the downloader core in `src-tauri/src/`: chunking,
   work-stealing, retry/backoff, persistence.
-- **Roadmap items** — see the Roadmap section of the README. Browser
-  interception (see `BROWSER-INTERCEPTION-RESEARCH.md`), macOS/Windows builds,
-  and localization are all open areas.
+- **BitTorrent** — the librqbit integration behind the `torrent` cargo feature
+  (`src-tauri/src/torrent.rs`): per-file selection, recheck, rate limits, DHT.
+- **Browser extension** — the WebExtension in `extension/` that intercepts
+  browser downloads and hands them to GoGet over the local bridge.
+- **Desktop integration** — system tray, notifications, and native menus
+  (`src-tauri/src/lib.rs`).
+- **Roadmap items** — see the Roadmap section of the README. Windows/macOS
+  release packaging and localization are open areas.
 
 ## Getting started
 
@@ -28,8 +33,9 @@ git clone https://github.com/buka-pitch/GoGet.git
 cd GoGet
 npm install
 
-npm run tauri dev      # full desktop app with the Rust engine
-npm run dev            # UI only in a browser - no Rust needed
+npm run tauri dev                      # full desktop app with the Rust engine
+npm run tauri dev -- --features torrent   # with BitTorrent support
+npm run dev                            # UI only in a browser - no Rust needed
 ```
 
 The browser preview runs against a mock client that simulates the engine.
@@ -42,6 +48,7 @@ CI expectations for every pull request:
 
 ```bash
 cargo test                      # engine unit tests + integration tests (src-tauri/)
+cargo check --features torrent  # compile-check the BitTorrent feature
 npx tsc --noEmit                # typecheck the frontend
 npm run build                   # production frontend build (runs tsc + vite)
 ```
@@ -56,7 +63,10 @@ small and fast, and it is what keeps resume/steal behavior safe to refactor.
 - `src-tauri/src/downloader.rs` — ranged-GET streaming, preallocation.
 - `src-tauri/src/worker.rs` — the work-stealing worker pool.
 - `src-tauri/src/state.rs` — `Engine`, shared record/control state, IPC glue.
-- `src-tauri/src/storage.rs` — SQLite persistence (downloads + chunks).
+- `src-tauri/src/storage.rs` — SQLite persistence (downloads, chunks, settings).
+- `src-tauri/src/bridge.rs` — authenticated local HTTP bridge for the extension.
+- `src-tauri/src/torrent.rs` — librqbit session wrapper (behind `--features torrent`).
+- `src-tauri/src/lib.rs` — Tauri builder, native menus, tray, notifications.
 - `src/lib/mockClient.ts` — browser demo client; mirrors the real IPC contract.
 - `src/components/` — React UI: table, chunk maps, network header, dialogs.
 

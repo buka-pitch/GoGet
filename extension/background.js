@@ -90,6 +90,32 @@ function notifyFailureOnce(message) {
     .catch(() => {});
 }
 
+const TOKEN_SETUP_NOTIFICATION = 'goget-token-setup';
+let lastSetupNotifyAt = 0;
+
+// The bridge token cannot be discovered automatically (WebExtensions have no
+// filesystem access and the token must never be served unauthenticated), so
+// when it is missing or rejected we surface a prompt that opens the options
+// page where the token from GoGet's settings can be pasted.
+function notifySetupNeeded(message) {
+  const now = Date.now();
+  if (now - lastSetupNotifyAt < NOTIFY_FAIL_COOLDOWN_MS) return;
+  lastSetupNotifyAt = now;
+  chrome.notifications
+    .create(TOKEN_SETUP_NOTIFICATION, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title: 'Connect GoGet',
+      message,
+      buttons: [{ title: 'Add the token' }],
+    })
+    .catch(() => {});
+}
+
+function openSetup() {
+  chrome.runtime.openOptionsPage().catch(() => {});
+}
+
 async function sendToAdd(settings, item) {
   const url = item.finalUrl || item.url;
   const base = (settings.bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
@@ -100,6 +126,12 @@ async function sendToAdd(settings, item) {
     referrer: item.referrer || '',
     cookies: await collectCookies(url),
   };
+  if (!settings.token) {
+    notifySetupNeeded(
+      'Add your GoGet pairing token to intercept downloads. This download continues in the browser.',
+    );
+    return false;
+  }
   let response;
   try {
     response = await fetch(base + '/api/v1/add', {
@@ -116,7 +148,9 @@ async function sendToAdd(settings, item) {
   }
   if (!response.ok) {
     if (response.status === 401) {
-      notifyFailureOnce('GoGet rejected the handoff token. Check the extension options.');
+      notifySetupNeeded(
+        'GoGet rejected the handoff token. Copy the current token from the GoGet app settings.',
+      );
     } else {
       notifyFailureOnce('GoGet could not take this download. It continues in the browser.');
     }
@@ -174,6 +208,10 @@ chrome.downloads.onCreated.addListener((item) => {
 });
 
 chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) => {
+  if (notificationId === TOKEN_SETUP_NOTIFICATION) {
+    if (buttonIndex === 0) openSetup();
+    return;
+  }
   const downloadId = pendingByNotification.get(notificationId);
   pendingByNotification.delete(notificationId);
   chrome.notifications.clear(notificationId).catch(() => {});
@@ -186,18 +224,24 @@ chrome.notifications.onButtonClicked.addListener((notificationId, buttonIndex) =
     .catch(() => {});
 });
 
+chrome.notifications.onClicked.addListener((notificationId) => {
+  if (notificationId === TOKEN_SETUP_NOTIFICATION) openSetup();
+});
+
 chrome.notifications.onClosed.addListener((notificationId) => {
   pendingByNotification.delete(notificationId);
 });
 
 // Manual fallback: deep link, no cookies, browser asks before launching GoGet.
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   chrome.contextMenus.removeAll().catch(() => {});
   chrome.contextMenus.create({
     id: MENU_LINK_ID,
     title: 'Download with GoGet',
     contexts: ['link'],
   });
+  // First run: walk the user straight to pairing.
+  if (details.reason === 'install') openSetup();
 });
 
 chrome.contextMenus.onClicked.addListener((info) => {

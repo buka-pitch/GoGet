@@ -25,6 +25,7 @@ export interface DownloadRecord {
   verified?: boolean;
   sequential?: boolean;
   seedingEnabled?: boolean;
+  viaBridge?: boolean;
   url: string;
   savePath: string;
   fileName: string;

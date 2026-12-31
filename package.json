@@ -1,7 +1,7 @@
 {
   "name": "goget",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.1.0",
   "description": "GoGet - a fast, resilient, work-stealing download manager for the desktop",
   "type": "module",
   "scripts": {

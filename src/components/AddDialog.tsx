@@ -6,8 +6,10 @@ import { ChevronDownIcon } from "./icons";
 interface AddDialogProps {
   defaultDir: string;
   initialUrl?: string;
+  initialTorrent?: { name: string; bytes: number[] } | null;
   onProbe: (url: string) => Promise<ProbeInfo>;
   onStart: (url: string, savePath: string, threads: number) => Promise<{ id: string }>;
+  onAddTorrent: (source: string, savePath: string, torrentBytes?: number[]) => Promise<{ id: string }>;
   onPause: (id: string) => Promise<void>;
   onPickFolder: () => Promise<string | null>;
   onClose: () => void;
@@ -15,13 +17,30 @@ interface AddDialogProps {
 }
 
 const URL_RE = /^https?:\/\/\S+$/i;
+const MAGNET_RE = /^magnet:\?xt=urn:btih:[0-9a-fA-F]{32,40}(&.*)?$/i;
 const THREADS = [4, 8, 16, 32];
+
+function isMagnet(value: string): boolean {
+  return value.trim().toLowerCase().startsWith("magnet:");
+}
+
+function magnetDisplayName(value: string): string {
+  try {
+    const parsed = new URL(value.trim());
+    const dn = parsed.searchParams.get("dn");
+    return dn ? dn.trim() : "";
+  } catch {
+    return "";
+  }
+}
 
 export default function AddDialog({
   defaultDir,
   initialUrl,
+  initialTorrent = null,
   onProbe,
   onStart,
+  onAddTorrent,
   onPause,
   onPickFolder,
   onClose,
@@ -40,9 +59,11 @@ export default function AddDialog({
   const [urlError, setUrlError] = useState<string | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [torrentFile, setTorrentFile] = useState<{ name: string; bytes: number[] } | null>(initialTorrent);
 
   const dialog = useRef<HTMLDivElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const probeInFlight = useRef<{ url: string; promise: Promise<ProbeInfo | null> } | null>(null);
 
   useEffect(() => {
@@ -60,7 +81,7 @@ export default function AddDialog({
       try {
         const text = await navigator.clipboard.readText();
         const trimmed = text.trim();
-        if (!cancelled && URL_RE.test(trimmed)) setUrl(trimmed);
+        if (!cancelled && (URL_RE.test(trimmed) || MAGNET_RE.test(trimmed))) setUrl(trimmed);
       } catch {
         /* clipboard read is optional */
       }
@@ -109,8 +130,14 @@ export default function AddDialog({
 
   function validateUrl(value: string): string | null {
     if (!value.trim()) return "Enter a download address.";
+    if (isMagnet(value)) {
+      if (!MAGNET_RE.test(value.trim())) {
+        return "The magnet URI is missing a valid BitTorrent info hash (xt=urn:btih:...).";
+      }
+      return null;
+    }
     if (!URL_RE.test(value.trim())) {
-      return "Use a full address starting with http:// or https://.";
+      return "Use a full http(s) address or a magnet: URI.";
     }
     return null;
   }
@@ -143,12 +170,46 @@ export default function AddDialog({
 
   async function submit() {
     if (starting) return;
+    const nextPathError = savePath.trim() ? null : "Choose a destination folder.";
+    setPathError(nextPathError);
+    if (nextPathError) return;
+
+    const directory = savePath.trim().replace(/[/\\]+$/, "");
+
+    if (torrentFile) {
+      setStarting(true);
+      setFormError(null);
+      try {
+        const record = await onAddTorrent(torrentFile.name, directory, torrentFile.bytes);
+        if (!startNow) await onPause(record.id);
+        close();
+      } catch (err) {
+        setFormError(String(err instanceof Error ? err.message : err));
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
+
     const trimmed = url.trim();
     const nextUrlError = validateUrl(trimmed);
     setUrlError(nextUrlError);
-    const nextPathError = savePath.trim() ? null : "Choose a destination folder.";
-    setPathError(nextPathError);
-    if (nextUrlError || nextPathError) return;
+    if (nextUrlError) return;
+
+    if (isMagnet(trimmed)) {
+      setStarting(true);
+      setFormError(null);
+      try {
+        const record = await onAddTorrent(trimmed, directory);
+        if (!startNow) await onPause(record.id);
+        close();
+      } catch (err) {
+        setFormError(String(err instanceof Error ? err.message : err));
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
 
     let info = probe && probe.url === trimmed ? probe : null;
     if (!info) {
@@ -220,30 +281,86 @@ export default function AddDialog({
         >
           <div className="field">
             <label className="field-label" htmlFor="add-url">
-              URL
+              URL or torrent file
             </label>
-            <input
-              ref={urlInput}
-              id="add-url"
-              className={`input ${urlError ? "is-invalid" : ""}`}
-              value={url}
-              placeholder="https://releases.example.org/file.iso"
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(event) => {
-                setUrl(event.target.value);
-                setUrlError(null);
-                setProbe(null);
-              }}
-              onBlur={() => {
-                const trimmed = url.trim();
-                if (URL_RE.test(trimmed) && (!probe || probe.url !== trimmed)) {
-                  void runProbe(trimmed, true);
-                }
-              }}
-              aria-invalid={urlError ? true : undefined}
-              aria-describedby={urlError ? "add-url-error" : undefined}
-            />
+            <div className="field-row">
+              <input
+                ref={urlInput}
+                id="add-url"
+                className={`input ${urlError ? "is-invalid" : ""}`}
+                value={url}
+                placeholder="https://releases.example.org/file.iso or magnet:?xt=urn:btih:..."
+                spellCheck={false}
+                autoComplete="off"
+                disabled={torrentFile != null}
+                onChange={(event) => {
+                  setUrl(event.target.value);
+                  setUrlError(null);
+                  setProbe(null);
+                }}
+                onBlur={() => {
+                  if (torrentFile) return;
+                  const trimmed = url.trim();
+                  if (isMagnet(trimmed)) {
+                    if (!nameEdited) {
+                      const dn = magnetDisplayName(trimmed);
+                      if (dn) setFileName(dn);
+                    }
+                    return;
+                  }
+                  if (URL_RE.test(trimmed) && (!probe || probe.url !== trimmed)) {
+                    void runProbe(trimmed, true);
+                  }
+                }}
+                aria-invalid={urlError ? true : undefined}
+                aria-describedby={urlError ? "add-url-error" : undefined}
+              />
+              <button
+                type="button"
+                className="btn"
+                title="Pick a .torrent file"
+                onClick={() => fileInput.current?.click()}
+              >
+                Torrent file…
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".torrent,application/x-bittorrent"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  void (async () => {
+                    try {
+                      const bytes = new Uint8Array(await file.arrayBuffer());
+                      setTorrentFile({ name: file.name, bytes: Array.from(bytes) });
+                      setUrl("");
+                      setUrlError(null);
+                      setProbe(null);
+                      setFormError(null);
+                    } catch (err) {
+                      setFormError(String(err instanceof Error ? err.message : err));
+                    }
+                  })();
+                }}
+              />
+            </div>
+            {torrentFile && (
+              <div className="field-row">
+                <span className="detail-path" title={torrentFile.name}>
+                  {torrentFile.name} ({formatBytes(torrentFile.bytes.length)})
+                </span>
+                <button
+                  type="button"
+                  className="detail-link"
+                  onClick={() => setTorrentFile(null)}
+                >
+                  Remove
+                </button>
+              </div>
+            )}
             {urlError && (
               <div id="add-url-error" className="field-error">
                 {urlError}
@@ -279,23 +396,25 @@ export default function AddDialog({
             )}
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="add-name">
-              File name
-            </label>
-            <input
-              id="add-name"
-              className="input"
-              tabIndex={-1}
-              value={fileName}
-              placeholder={probe?.fileName ?? "Detected from the server"}
-              spellCheck={false}
-              onChange={(event) => {
-                setFileName(event.target.value);
-                setNameEdited(true);
-              }}
-            />
-          </div>
+          {!torrentFile && (
+            <div className="field">
+              <label className="field-label" htmlFor="add-name">
+                File name
+              </label>
+              <input
+                id="add-name"
+                className="input"
+                tabIndex={-1}
+                value={fileName}
+                placeholder={probe?.fileName ?? "Detected from the server"}
+                spellCheck={false}
+                onChange={(event) => {
+                  setFileName(event.target.value);
+                  setNameEdited(true);
+                }}
+              />
+            </div>
+          )}
 
           {probe && (
             <div className="probe-line">

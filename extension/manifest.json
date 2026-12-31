@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GoGet Download Integration",
-  "version": "0.1.0",
+  "version": "2.1.0",
   "description": "Hand browser downloads to the GoGet desktop download manager.",
   "permissions": ["downloads", "storage", "notifications", "contextMenus", "cookies"],
   "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],

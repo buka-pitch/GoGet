@@ -189,6 +189,9 @@ pub struct DownloadRecord {
     pub elapsed_seconds: u64,
     pub attempts: u32,
     pub error: Option<String>,
+    /// True when the download was handed off by the browser-extension bridge.
+    #[serde(default)]
+    pub via_bridge: bool,
 }
 
 impl DownloadRecord {
@@ -426,6 +429,53 @@ pub struct Runtime {
     pub control: Arc<Control>,
 }
 
+/// Shared token-bucket rate limiter capping aggregate HTTP download speed.
+/// A cap of 0 means unlimited.
+pub struct BandwidthLimiter {
+    cap_bps: std::sync::atomic::AtomicU64,
+    bucket: tokio::sync::Mutex<Bucket>,
+}
+
+struct Bucket {
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl BandwidthLimiter {
+    pub fn new() -> Self {
+        Self {
+            cap_bps: std::sync::atomic::AtomicU64::new(0),
+            bucket: tokio::sync::Mutex::new(Bucket { tokens: 0.0, last: std::time::Instant::now() }),
+        }
+    }
+
+    pub fn set_cap(&self, bps: u64) {
+        self.cap_bps.store(bps, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub async fn acquire(&self, bytes: usize) {
+        loop {
+            let cap = self.cap_bps.load(std::sync::atomic::Ordering::SeqCst);
+            if cap == 0 || bytes == 0 {
+                return;
+            }
+            let wait = {
+                let mut bucket = self.bucket.lock().await;
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(bucket.last).as_secs_f64();
+                bucket.last = now;
+                bucket.tokens = (bucket.tokens + elapsed * cap as f64).min(cap as f64);
+                if bucket.tokens >= bytes as f64 {
+                    bucket.tokens -= bytes as f64;
+                    return;
+                }
+                ((bytes as f64 - bucket.tokens) / cap as f64).clamp(0.01, 0.25)
+            };
+            tokio::time::sleep(std::time::Duration::from_secs_f64(wait)).await;
+        }
+    }
+}
+
 /// Application-wide download engine. Cloned handles share all state.
 #[derive(Clone)]
 pub struct Engine {
@@ -434,6 +484,9 @@ pub struct Engine {
     runtimes: Arc<StdMutex<HashMap<String, Runtime>>>,
     pub(crate) storage: Arc<Storage>,
     pub client: reqwest::Client,
+    pub(crate) limiter: Arc<BandwidthLimiter>,
+    /// Last status per id seen by `emit`, for desktop-notification transitions.
+    notified_status: Arc<StdMutex<HashMap<String, DownloadStatus>>>,
     #[cfg(feature = "torrent")]
     pub(crate) torrent: Arc<crate::torrent::LibrqbitEngine>,
 }
@@ -471,7 +524,9 @@ impl Engine {
             app,
             records: Arc::new(RwLock::new(records)),
             runtimes: Arc::new(StdMutex::new(HashMap::new())),
+            notified_status: Arc::new(StdMutex::new(HashMap::new())),
             storage: storage.clone(),
+            limiter: Arc::new(BandwidthLimiter::new()),
             #[cfg(feature = "torrent")]
             torrent: Arc::new(crate::torrent::LibrqbitEngine::new(data_dir.join("torrents"))),
             client,
@@ -490,9 +545,16 @@ impl Engine {
     }
 
     pub async fn upsert(&self, record: DownloadRecord) {
-        {
+        let is_new = {
             let mut records = self.records.write().await;
+            let is_new = !records.contains_key(&record.id);
             records.insert(record.id.clone(), record.clone());
+            is_new
+        };
+        // New records (e.g. handed off by the browser bridge) must reach the
+        // running UI immediately; progress events only update known rows.
+        if is_new {
+            let _ = self.app.emit("download-added", &record);
         }
         self.persist_record(&record).await;
     }
@@ -548,7 +610,42 @@ impl Engine {
         self.runtimes.lock().unwrap().contains_key(id)
     }
 
+    pub fn notify_desktop(&self, title: &str, body: &str) {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = self
+            .app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show();
+    }
+
     pub fn emit(&self, record: &DownloadRecord) {
+        // Fire desktop notifications only on real status transitions, since
+        // emit runs on every progress tick.
+        let prev = self
+            .notified_status
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), record.status.clone());
+        if prev.is_some() && prev.as_ref() != Some(&record.status) {
+            match record.status {
+                DownloadStatus::Completed => self.notify_desktop(
+                    "Download complete",
+                    &format!("{} finished downloading", record.file_name),
+                ),
+                DownloadStatus::Failed => self.notify_desktop(
+                    "Download failed",
+                    &record
+                        .error
+                        .as_deref()
+                        .map(|e| format!("{}: {e}", record.file_name))
+                        .unwrap_or_else(|| record.file_name.clone()),
+                ),
+                _ => {}
+            }
+        }
         let payload = ProgressPayload {
             download_id: record.id.clone(),
             total_bytes: record.total_bytes,

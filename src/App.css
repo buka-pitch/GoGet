@@ -139,3 +139,25 @@ a {
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* Drag-and-drop overlay: shown while a .torrent file hovers over the window. */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--surface-0) 72%, transparent);
+  border: 2px dashed var(--accent);
+  pointer-events: none;
+}
+
+.drop-hint {
+  padding: var(--sp-4) var(--sp-6);
+  border-radius: var(--r-popover);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+}

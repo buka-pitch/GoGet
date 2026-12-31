@@ -21,6 +21,7 @@ interface StatusBarProps {
   pageTotal: number;
   onPage: (page: number) => void;
   onPageSize: (size: number) => void;
+  bridgeUp: boolean;
 }
 
 const PAGE_SIZES = [25, 50, 100];
@@ -100,6 +101,7 @@ export default function StatusBar({
   pageTotal,
   onPage,
   onPageSize,
+  bridgeUp,
 }: StatusBarProps) {
   const running = records.filter((record) =>
     RUNNING_STATUSES.includes(record.status),
@@ -137,6 +139,7 @@ export default function StatusBar({
     <footer className="statusbar" aria-label="Status">
       <div className="status-left">
         {mode === "preview" && <span className="demo-chip">Demo data</span>}
+        {mode === "tauri" && <span className={`bridge-indicator ${bridgeUp ? "bridge-up" : "bridge-down"}`} title={bridgeUp ? "Browser-extension bridge is listening on 127.0.0.1:7497" : "Browser-extension bridge is not listening"}>Bridge {bridgeUp ? "ready" : "off"}</span>}
         {dhtStatus.enabled && <span className={`dht-indicator dht-${dhtStatus.state}`} title={`DHT ${dhtStatus.state} · ${dhtStatus.nodes} nodes`}>DHT {dhtStatus.state === "ready" ? `${dhtStatus.nodes} nodes` : dhtStatus.state}</span>}
         {activeSpeed > 0 ? (
           <span className="status-speed tnum">

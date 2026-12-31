@@ -219,6 +219,18 @@
   line-height: 1.35;
 }
 
+.bridge-badge {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border: 1px solid color-mix(in srgb, var(--success) 36%, transparent);
+  border-radius: 3px;
+  color: var(--success);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  line-height: 1.35;
+}
+
 .detail-torrent-badge { vertical-align: 2px; }
 .torrent-file { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .torrent-file-main { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; font-size: 11px; }
@@ -415,22 +427,19 @@
   height: 8px;
 }
 
-/* Detail pane: transient overlay on the right edge, never reserves width. */
+/* Detail pane: docked side panel next to the table; hides via the close
+   button or the Details toggle, giving its width back to the table. */
 .detail-pane {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 20;
+  position: relative;
+  z-index: auto;
   display: flex;
+  flex: none;
   flex-direction: column;
   width: var(--detail-w);
   min-height: 0;
-  border: 1px solid var(--line);
-  border-right: 0;
-  border-radius: var(--r-popover) 0 0 var(--r-popover);
+  border: 0;
+  border-left: 1px solid var(--line);
   background: var(--surface-2);
-  box-shadow: var(--shadow-menu);
   animation: pane-in var(--dur-3) var(--ease-out);
 }
 

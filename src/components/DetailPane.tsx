@@ -25,6 +25,7 @@ interface DetailPaneProps {
   onLoadTorrentDetails?: (id: string) => void;
   onSetTorrentFiles?: (id: string, indices: number[]) => void;
   onOpenTorrentFile?: (id: string, index: number, reveal: boolean) => void;
+  onRecheck?: (id: string) => void;
 }
 
 const RUNNING = new Set(["downloading", "retrying"]);
@@ -70,6 +71,7 @@ export default function DetailPane({
   onLoadTorrentDetails,
   onSetTorrentFiles,
   onOpenTorrentFile,
+  onRecheck,
 }: DetailPaneProps) {
   const single = selected.length === 1 ? selected[0] : null;
   const running = single ? RUNNING.has(single.status) : false;
@@ -122,7 +124,35 @@ export default function DetailPane({
     [single?.id, single?.status, stripTick],
   );
 
-  if (selected.length === 0) return null;
+  if (selected.length === 0) {
+    return (
+      <aside
+        className="detail-pane"
+        role="complementary"
+        aria-label="Download details"
+      >
+        <div className="detail-head">
+          <span className="detail-title">Details</span>
+          <button
+            ref={closeButton}
+            type="button"
+            className="detail-close"
+            aria-label="Close details"
+            title="Close details"
+            onClick={onClose}
+          >
+            <CloseIcon size={13} />
+          </button>
+        </div>
+        <div className="detail-body">
+          <p className="detail-note">
+            Select a download to inspect its source, save path, connection map
+            and speed history.
+          </p>
+        </div>
+      </aside>
+    );
+  }
 
   if (!single) {
     const totalSize = selected.reduce((sum, record) => sum + record.totalBytes, 0);
@@ -210,7 +240,9 @@ export default function DetailPane({
                   className={`status-dot dot-${single.status}`}
                   aria-hidden="true"
                 />
-                {STATUS_LABEL[single.status]}
+                {single.kind === "torrent" && single.status === "probing"
+                  ? "Resolving metadata…"
+                  : STATUS_LABEL[single.status]}
               </span>
             }
           />
@@ -248,7 +280,7 @@ export default function DetailPane({
         )}
 
         {single.kind === "torrent" && torrentDetails && <section className="detail-section torrent-files">
-          <div className="detail-label">Torrent files</div>
+          <div className="detail-label">Torrent files <button type="button" className="detail-link" title="Force integrity re-check" onClick={() => onRecheck?.(single.id)}>Verify integrity</button></div>
           {torrentDetails.files.map((file) => <div className="torrent-file" key={file.index}>
             <label className="torrent-file-main">
               <input type="checkbox" checked={file.selected} onChange={(event) => {

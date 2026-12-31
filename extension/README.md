@@ -20,6 +20,7 @@ continues untouched, which is the graceful-degradation path.
 | Fallback | Context-menu "Download with GoGet" opens a `goget://add?url=…` deep link (no cookies; browser asks before launching GoGet) |
 | Cancel race | Mitigated by ack-then-cancel; if the browser download already completed, it is left alone |
 | Degradation | Bridge unreachable / token wrong / site disabled → browser downloads normally |
+| Pairing | Token is pasted once in the options page (from GoGet Settings → "Copy pairing token"); a missing or rejected token triggers a "Connect GoGet" notification whose button opens the options page, and the options page opens automatically on first install |
 
 ## Permission model
 

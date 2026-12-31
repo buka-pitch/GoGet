@@ -125,6 +125,20 @@ pub fn progress_chunks(total: u64, piece_length: u64, downloaded: u64) -> Vec<Ch
     chunks
 }
 
+/// Fetch a torrent's real have-piece bitfield through librqbit's API.
+/// Returns (completed per piece index, total pieces), or None when the
+/// torrent is initializing/paused (metadata or tracker state not ready).
+#[cfg(feature = "torrent")]
+pub(crate) fn have_pieces(session: &std::sync::Arc<librqbit::Session>, hash: &str) -> Option<(Vec<bool>, u32)> {
+    let id = librqbit::api::TorrentIdOrHash::parse(hash).ok()?;
+    let api = librqbit::Api::new(session.clone(), None);
+    let (bitfield, total_pieces) = api.api_dump_haves(id).ok()?;
+    let completed = (0..total_pieces as usize)
+        .map(|i| bitfield.get(i).map(|bit| *bit).unwrap_or(false))
+        .collect();
+    Some((completed, total_pieces))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

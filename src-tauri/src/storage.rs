@@ -62,6 +62,21 @@ impl Storage {
             .map_err(|e| format!("Cannot find torrent record: {e}"))
     }
 
+    pub fn get_settings(&self) -> Result<HashMap<String, String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings").map_err(|e| format!("Cannot read settings: {e}"))?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| format!("Cannot read settings: {e}"))?;
+        rows.collect::<Result<HashMap<_, _>, _>>().map_err(|e| format!("Cannot read settings: {e}"))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])
+            .map_err(|e| format!("Cannot save setting: {e}"))?;
+        Ok(())
+    }
+
     pub fn open(db_path: &Path) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
@@ -104,7 +119,7 @@ impl Storage {
             );",
         )
         .map_err(|e| format!("Cannot create schema: {e}"))?;
-        for (column, declaration) in [("kind", "TEXT"), ("info_hash", "TEXT"), ("seeders", "INTEGER"), ("leechers", "INTEGER"), ("availability", "REAL"), ("uploaded_bytes", "INTEGER NOT NULL DEFAULT 0")] {
+        for (column, declaration) in [("kind", "TEXT"), ("info_hash", "TEXT"), ("seeders", "INTEGER"), ("leechers", "INTEGER"), ("availability", "REAL"), ("uploaded_bytes", "INTEGER NOT NULL DEFAULT 0"), ("via_bridge", "INTEGER NOT NULL DEFAULT 0")] {
             let mut stmt = conn.prepare("PRAGMA table_info(downloads)").map_err(|e| e.to_string())?;
             let names = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?;
             let present = names.filter_map(Result::ok).any(|name| name == column);
@@ -112,7 +127,8 @@ impl Storage {
         }
         conn.execute_batch("UPDATE downloads SET kind = 'http' WHERE kind IS NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS downloads_info_hash_unique ON downloads(info_hash) WHERE info_hash IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS torrent_meta (info_hash TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL, files TEXT NOT NULL);")
+            CREATE TABLE IF NOT EXISTS torrent_meta (info_hash TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL, files TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
             .map_err(|e| format!("Cannot finalize torrent schema: {e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -126,7 +142,7 @@ impl Storage {
                 "SELECT id, url, save_path, file_name, host, total_bytes, downloaded_bytes,
                         status, threads, supports_ranges, content_type, created_at,
                         completed_at, elapsed_seconds, attempts, error, kind, info_hash,
-                        seeders, leechers, availability, uploaded_bytes
+                        seeders, leechers, availability, uploaded_bytes, via_bridge
                  FROM downloads",
             )
             .map_err(|e| format!("Cannot read downloads: {e}"))?;
@@ -159,6 +175,7 @@ impl Storage {
                     seeders: row.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u32),
                     leechers: row.get::<_, Option<i64>>(19)?.map(|v| v.max(0) as u32),
                     availability: row.get(20)?,
+                    via_bridge: row.get::<_, i64>(22)? != 0,
                 })
             })
             .map_err(|e| format!("Cannot read downloads: {e}"))?;
@@ -211,8 +228,8 @@ impl Storage {
             "INSERT INTO downloads (id, url, save_path, file_name, host, total_bytes,
                                     downloaded_bytes, status, threads, supports_ranges,
                                     content_type, created_at, completed_at, elapsed_seconds,
-                                    attempts, error, kind, info_hash, seeders, leechers, availability, uploaded_bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                                    attempts, error, kind, info_hash, seeders, leechers, availability, uploaded_bytes, via_bridge)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(id) DO UPDATE SET
                 url = excluded.url,
                 save_path = excluded.save_path,
@@ -230,7 +247,7 @@ impl Storage {
                 attempts = excluded.attempts,
                 error = excluded.error, kind = excluded.kind, info_hash = excluded.info_hash,
                 seeders = excluded.seeders, leechers = excluded.leechers, availability = excluded.availability,
-                uploaded_bytes = excluded.uploaded_bytes",
+                uploaded_bytes = excluded.uploaded_bytes, via_bridge = excluded.via_bridge",
             params![
                 record.id,
                 record.url,
@@ -254,6 +271,7 @@ impl Storage {
                 record.leechers.map(|v| v as i64),
                 record.availability,
                 record.uploaded_bytes as i64,
+                record.via_bridge as i64,
             ],
         )
         .map_err(|e| format!("Cannot write download {}: {e}", record.id))?;
@@ -376,6 +394,7 @@ mod tests {
             elapsed_seconds: 12,
             attempts: 1,
             error: None,
+            via_bridge: false,
         }
     }
 
