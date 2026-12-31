@@ -8,7 +8,7 @@ reboots — and it doubles as a BitTorrent client.
 
 | Dark | Light |
 | --- | --- |
-| ![GoGet dark theme - dashboard header, live chunk maps, and download history](docs/screenshots/goget-dark.png) | ![GoGet light theme - dashboard header, live chunk maps, and download history](docs/screenshots/goget-light.png) |
+| ![GoGet dark theme - network overview, live chunk maps, and the docked detail pane](docs/screenshots/goget-dark.png) | ![GoGet light theme - network overview, live chunk maps, and the docked detail pane](docs/screenshots/goget-light.png) |
 
 ---
 
